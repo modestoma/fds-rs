@@ -6,8 +6,8 @@
 //!
 //! - wraps every request body in [`TrackedBody`], which records the time of the
 //!   last chunk handed to the transport in a shared [`ProgressClock`];
-//! - releases that body's source once the attempt is abandoned or the server
-//!   rejected it ([`SourceGuard`]);
+//! - releases that body's source once the attempt is abandoned, also while its
+//!   response is read, or the server rejected it ([`SourceGuard`]);
 //! - races each send against [`ProgressClock::stalled`], which completes once
 //!   neither upload progress nor response headers occurred for the idle period
 //!   (for bodyless requests this is a deadline from the start of the attempt);
@@ -160,22 +160,27 @@ pub(crate) struct IdleBody {
     idle: Duration,
     sleep: Pin<Box<Sleep>>,
     armed: bool,
-    /// Of an upload the server answered with an error; released with this body.
-    _source_guard: Option<SourceGuard>,
+    /// The upload this body answers, with the response status.
+    ///
+    /// Its source is released with this body and not before: that may break
+    /// the connection this body is read from. Only a complete success response
+    /// leaves the rest of the upload to the transport, since the server may
+    /// still be reading it.
+    upload: Option<(SourceGuard, http::StatusCode)>,
 }
 
 impl IdleBody {
     pub(crate) fn new(
         inner: reqwest::Body,
         idle: Duration,
-        source_guard: Option<SourceGuard>,
+        upload: Option<(SourceGuard, http::StatusCode)>,
     ) -> Self {
         Self {
             inner,
             idle,
             sleep: Box::pin(tokio::time::sleep(idle)),
             armed: false,
-            _source_guard: source_guard,
+            upload,
         }
     }
 }
@@ -193,6 +198,12 @@ impl http_body::Body for IdleBody {
         let this = self.get_mut();
         if let Poll::Ready(frame) = Pin::new(&mut this.inner).poll_frame(cx) {
             this.armed = false;
+            if frame.is_none() {
+                match this.upload.take() {
+                    Some((guard, status)) if status.is_success() => guard.disarm(),
+                    _ => {}
+                }
+            }
             return Poll::Ready(frame.map(|frame| frame.map_err(Into::into)));
         }
         if !this.armed {

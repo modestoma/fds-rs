@@ -250,6 +250,56 @@ async fn early_rejection_drops_the_source_after_the_error_body_is_read() {
     }
 }
 
+/// A success status that arrives before the whole body was sent. Cancelling
+/// the call while it still reads that response drops the source.
+#[tokio::test]
+async fn cancellation_during_an_early_success_response_drops_the_source() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client = client(format!("http://{}", listener.local_addr().unwrap()), false);
+    let dropped = Arc::new(AtomicBool::new(false));
+    let source = Generated {
+        count: Arc::new(AtomicUsize::new(0)),
+        dropped: dropped.clone(),
+    };
+    let body = UploadBody::from_stream(source, 1_u64 << 40);
+    let task = tokio::spawn(async move { client.put_object("b", "k", body).send().await });
+    let (mut socket, _) = listener.accept().await.unwrap();
+    assert!(socket.read(&mut [0; 4096]).await.unwrap() > 0);
+    // The response body never completes, and nothing more is read.
+    let head = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{";
+    socket.write_all(head).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!dropped.load(Ordering::SeqCst));
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    assert!(dropped.load(Ordering::SeqCst));
+}
+
+/// Once such a response is complete the call succeeds, and the server still
+/// receives the rest of the body.
+#[tokio::test]
+async fn early_success_does_not_truncate_the_upload() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client = client(format!("http://{}", listener.local_addr().unwrap()), false);
+    let length = 32 * 1024 * 1024;
+    let source = Generated {
+        count: Arc::new(AtomicUsize::new(0)),
+        dropped: Arc::new(AtomicBool::new(false)),
+    };
+    let body = UploadBody::from_stream(source, length as u64);
+    let upload = tokio::spawn(async move { client.put_object("b", "k", body).send().await });
+    let (mut socket, _) = listener.accept().await.unwrap();
+    let mut header = Vec::new();
+    while !header.ends_with(b"\r\n\r\n") {
+        header.push(socket.read_u8().await.unwrap());
+    }
+    let response = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}";
+    socket.write_all(response).await.unwrap();
+    upload.await.unwrap().unwrap();
+    let mut received = vec![0; length];
+    socket.read_exact(&mut received).await.unwrap();
+}
+
 #[tokio::test]
 async fn generated_upload_completes_without_collecting_body() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

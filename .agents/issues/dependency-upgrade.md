@@ -12,7 +12,7 @@
 
 - **TLS**：reqwest 用 `rustls-no-provider`，SDK 在 `src/tls.rs` 构造 `ClientConfig` 并通过 `tls_backend_preconfigured` 传入。provider 取进程已安装的，没有则用 ring，与 reqwest 0.12 相同；不调用 `install_default`。根证书为 `webpki-roots`。传入现成配置时 reqwest 0.13 不设置 ALPN，SDK 自己声明 `http/1.1`，与原来的 ClientHello 一致。
 - **MSRV 保持 1.86**：tokio 1.55 的 `parking_lot` feature 需要更新的 Rust，只有 dev-dependencies 的 `full` 和 mockito 默认 feature 会启用它，改为逐项列出 feature。
-- **hyper 1.11 起的上传泄漏在 SDK 内修复**：`cargo update` 后，对端停止读取时取消上传不再释放 body 来源（hyper 关闭连接前先 flush）。`SourceGuard` 在上传被放弃时直接释放来源，原有测试不改。服务端在 body 发完之前就返回错误状态时，来源随错误响应体一起释放（PR 审查提出；0.1.2 也有这个问题）。不在收到响应头时就释放，因为那可能中断连接，丢失错误详情；成功状态仍由传输层发完剩余部分。TCP 连接和 hyper 已缓冲的字节仍会留到对端读取或断开。
+- **hyper 1.11 起的上传泄漏在 SDK 内修复**：`cargo update` 后，对端停止读取时取消上传不再释放 body 来源（hyper 关闭连接前先 flush）。`SourceGuard` 在上传被放弃时直接释放来源，原有测试不改。服务端在 body 发完之前就返回错误状态时，来源随错误响应体一起释放（PR 审查提出；0.1.2 也有这个问题）。不在收到响应头时就释放，因为那可能中断连接，丢失错误详情；成功响应读完之前取消或读取失败，同样释放。成功响应已读完时，剩余部分仍由传输层发完：服务端可能还在读，此时释放会截断一次已报告成功的上传。TCP 连接和 hyper 已缓冲的字节仍会留到对端读取或断开。
 - **公开 API 用 `jiff::Timestamp`**：不再导出或包装，应用自行依赖 `jiff = "1"`，与 README 现有约定一致。
 - **时间上限变小**：`Timestamp` 最晚到 9999-12-30T22:00:00.999999999Z。更晚的服务端毫秒时间戳按原有规则返回 `ProtocolViolation`，CLI 的 `--expires` 报参数错误。`9999-12-31T23:59:59Z` 因此不能再用作“永不过期”。没有静默截断，因为那会改变签名内容。
 - **毫秒取整**：chrono 向下取整，`Timestamp::as_millisecond` 向零取整，1970 年之前带亚毫秒的时间会差 1 ms。`src/time.rs` 的 `epoch_millis` 保持向下取整。
@@ -39,4 +39,5 @@ golden 与 wire snapshot 的 fixtures 没有改动。`response_models.rs` 的时
 - 2026-12-22 `SSL_CERT_FILE`、`SSL_CERT_DIR` 指向不存在的路径，通过 SDK 发起真实 HTTPS 请求：example.com、www.rust-lang.org、cnbj1.fds.api.xiaomi.com 握手成功并返回 HTTP 状态；self-signed.badssl.com 以 `UnknownIssuer` 被拒绝。
 - 2026-12-22 `--expires` 解析与 chrono 0.4.46 对比 600 万条随机输入：约 45 万条双方接受且毫秒值相同，其余双方拒绝；差异只有超出 `Timestamp` 上限的时间和带符号的年份。
 - 2026-12-22 PR 审查后补充：服务端提前返回 403 且停止读取或继续丢弃数据时，hyper 1.10.1 与 1.13.1 都会一直占用 body 来源；修复后立即释放并保留错误详情，新增测试 `early_rejection_drops_the_source_after_the_error_body_is_read` 修复前失败、修复后通过。修复后重新运行 `bash scripts/check.sh`，全部通过。
+- 2026-12-22 第二次 PR 审查后补充：提前返回的 2xx 响应读到一半时取消，来源没有释放，与 README 的说明不符；修复后释放，新增测试 `cancellation_during_an_early_success_response_drops_the_source`（修复前失败）和 `early_success_does_not_truncate_the_upload`（改为总是释放时失败）。`bash scripts/check.sh` 全部通过。
 - **未验证**：没有真实 FDS 凭据，未对线上服务执行实际操作。
