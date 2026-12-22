@@ -384,7 +384,7 @@ impl Client {
         // against `read_timeout` from here.
         let idle = self.inner.configuration.read_timeout;
         let clock = crate::idle::ProgressClock::new();
-        let body = body
+        let (body, source_guard) = body
             .map(|body| {
                 body.prepare(
                     &mut headers,
@@ -392,7 +392,8 @@ impl Client {
                     clock.clone(),
                 )
             })
-            .transpose()?;
+            .transpose()?
+            .unzip();
 
         // (6) Date — GMT; the SAME string is signed and sent.
         let date = chrono::Utc::now()
@@ -433,12 +434,17 @@ impl Client {
         }
         // Idle watchdog until the response headers arrive: fires once neither
         // a body piece was pulled nor headers arrived for `read_timeout`.
-        // Dropping the send future aborts the attempt.
+        // Dropping the send future aborts the attempt; `source_guard` then
+        // releases the body's source.
         let resp = tokio::select! {
             biased;
             result = rb.send() => result.map_err(SendFailure::Transport)?,
             () = clock.stalled(idle) => return Err(SendFailure::IdleTimeout),
         };
+        // A response may arrive before the whole body was sent.
+        if let Some(guard) = source_guard {
+            guard.disarm();
+        }
 
         // Rebuild the response around an idle-timed body, retaining the
         // headers, status and transport extensions. The request URL (which
