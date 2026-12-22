@@ -1167,3 +1167,83 @@ async fn empty_and_prefixed_user_metadata_keys_fail_before_sending() {
     }
     any.assert_async().await;
 }
+
+#[tokio::test]
+async fn expires_accepts_rfc3339_and_its_looser_spellings() {
+    let mut server = Server::new_async().await;
+    let put = server
+        .mock("PUT", "/b/k")
+        .match_query(Matcher::UrlEncoded(
+            "expires".into(),
+            "1893456000000".into(),
+        ))
+        .with_body("{}")
+        .expect(10)
+        .create_async()
+        .await;
+    let expires = |value| {
+        let args = ["object", "put", "b", "k", "--text", "x", "--expires", value];
+        let origin = server.url();
+        async move { run(&origin, &args).await }
+    };
+    for value in [
+        "2030-01-01T00:00:00Z",
+        "2030-01-01t00:00:00.000z",
+        "2030-01-01T08:00:00+08:00",
+        "2030-01-01 08:00:00+0800",
+        "2030-01-01 08:00:00 +08:00",
+        "2030-01-01 08:00:00 +0800",
+        "2030-01-01 00:00:00 UTC",
+        "2030-01-01T00:00:00utc",
+        "2030-1-1 0:0:0 Z",
+        "  2030-01-01T00:00:00Z ",
+    ] {
+        success(&expires(value).await);
+    }
+    put.assert_async().await;
+    for value in [
+        "",
+        "tomorrow",
+        "1893456000",
+        "2030-01-01",
+        "2030-01-01T00:00:00",
+        "2030-01-01 00:00:00 CST",
+        "2030-02-30T00:00:00Z",
+    ] {
+        assert_eq!(expires(value).await.status.code(), Some(2), "{value:?}");
+    }
+}
+
+#[tokio::test]
+async fn listed_times_keep_their_output_format() {
+    let mut server = Server::new_async().await;
+    let cases = [
+        ("2024-01-02T03:04:05Z", "2024-01-02T03:04:05Z"),
+        ("2024-01-02T03:04:05.000Z", "2024-01-02T03:04:05Z"),
+        ("2024-01-02T11:04:05.5+08:00", "2024-01-02T03:04:05.500Z"),
+        ("2024-01-02T03:04:05.120Z", "2024-01-02T03:04:05.120Z"),
+        ("2024-01-02T03:04:05.12345Z", "2024-01-02T03:04:05.123450Z"),
+        (
+            "2024-01-02T03:04:05.12345678Z",
+            "2024-01-02T03:04:05.123456780Z",
+        ),
+    ];
+    let objects: Vec<_> = cases
+        .iter()
+        .map(|(sent, _)| json!({"name": sent, "lastModified": sent, "uploadTime": 1}))
+        .collect();
+    let list = server
+        .mock("GET", "/b")
+        .match_query(Matcher::Any)
+        .with_body(json!({"objects": objects}).to_string())
+        .create_async()
+        .await;
+    let result = run(&server.url(), &["object", "list", "b"]).await;
+    success(&result);
+    list.assert_async().await;
+    let output = value(&result);
+    for (index, (_, printed)) in cases.iter().enumerate() {
+        assert_eq!(output["objects"][index]["lastModified"], *printed);
+        assert_eq!(output["objects"][index]["uploadTime"], 1);
+    }
+}
