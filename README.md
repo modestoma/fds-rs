@@ -1111,7 +1111,7 @@ async fn read_with_deadline(client: &Client, bucket: &str, key: &str)
 cargo run --locked -p fds-rs --example upload_verify -- BUCKET UNIQUE_KEY LOCAL_FILE
 ```
 
-读取 `FDS_ENDPOINT`、`FDS_ACCESS_KEY_ID`、`FDS_ACCESS_KEY_SECRET`。额外直接依赖 `md-5 = "0.10"`，库名为 `md5`。MD5 在此仅用于意外传输/内容差异检查，不作为抗篡改认证。文件从计算摘要到上传完成必须保持不变；使用业务唯一 key 避免覆盖和并发改写。验证失败不会删除远端对象。程序成功时只将预签名 URL 写到 stdout，诊断写 stderr；stdout 应交给受控接收方，勿收集到公开日志。
+读取 `FDS_ENDPOINT`、`FDS_ACCESS_KEY_ID`、`FDS_ACCESS_KEY_SECRET`。额外直接依赖 `md-5 = "0.11"`（库名为 `md5`）和 `hex = "0.4"`。MD5 在此仅用于意外传输/内容差异检查，不作为抗篡改认证。文件从计算摘要到上传完成必须保持不变；使用业务唯一 key 避免覆盖和并发改写。验证失败不会删除远端对象。程序成功时只将预签名 URL 写到 stdout，诊断写 stderr；stdout 应交给受控接收方，勿收集到公开日志。
 
 ### 2. 分页扫描、服务端复制与目标大小核对
 

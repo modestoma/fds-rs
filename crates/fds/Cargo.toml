@@ -31,10 +31,10 @@ serde_json = "1"
 url = "2"
 percent-encoding = "2"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
-hmac = "0.12"
-sha1 = "0.10"
-md-5 = "0.10"
-base64 = "0.22"
+hmac = "0.13"
+sha1 = "0.11"
+md-5 = "0.11"
+base64 = "0.23"
 hex = "0.4"
 bytes = "1"
 http = "1"
@@ -44,7 +44,7 @@ futures-util = "0.3"
 tracing = "0.1"
 
 # Optional features
-governor = { version = "0.6", optional = true }        # manager rate limiting
+governor = { version = "0.10", optional = true }        # manager rate limiting
 
 [features]
 default = ["manager"]
