@@ -6,8 +6,8 @@
 //!
 //! - wraps every request body in [`TrackedBody`], which records the time of the
 //!   last chunk handed to the transport in a shared [`ProgressClock`];
-//! - releases that body's source once the attempt is abandoned, also while its
-//!   response is read, or the server rejected it ([`SourceGuard`]);
+//! - releases that body's source once the operation is abandoned or fails
+//!   ([`SourceGuard`]);
 //! - races each send against [`ProgressClock::stalled`], which completes once
 //!   neither upload progress nor response headers occurred for the idle period
 //!   (for bodyless requests this is a deadline from the start of the attempt);
@@ -132,13 +132,16 @@ impl Stream for TrackedBody {
 
 /// Releases the source of a [`TrackedBody`] when dropped, unless disarmed.
 ///
-/// Dropping the send future does not release it by itself: since 1.11, hyper
-/// keeps a closing connection, and the request body with it, until the bytes
-/// it already buffered are flushed, which a stalled peer delays indefinitely.
+/// The operation keeps it until it has succeeded. Dropping the transport's
+/// future does not release the source by itself: since 1.11, hyper keeps a
+/// closing connection, and the request body with it, until the bytes it
+/// already buffered are flushed, which a stalled peer delays indefinitely. A
+/// response, too, may arrive before the whole body was sent.
 pub(crate) struct SourceGuard(Option<SharedSource>);
 
 impl SourceGuard {
-    /// Leave the rest of the body to the transport.
+    /// Leave the rest of the body to the transport: the operation succeeded,
+    /// but the server may still be reading.
     pub(crate) fn disarm(mut self) {
         self.0 = None;
     }
@@ -160,27 +163,15 @@ pub(crate) struct IdleBody {
     idle: Duration,
     sleep: Pin<Box<Sleep>>,
     armed: bool,
-    /// The upload this body answers, with the response status.
-    ///
-    /// Its source is released with this body and not before: that may break
-    /// the connection this body is read from. Only a complete success response
-    /// leaves the rest of the upload to the transport, since the server may
-    /// still be reading it.
-    upload: Option<(SourceGuard, http::StatusCode)>,
 }
 
 impl IdleBody {
-    pub(crate) fn new(
-        inner: reqwest::Body,
-        idle: Duration,
-        upload: Option<(SourceGuard, http::StatusCode)>,
-    ) -> Self {
+    pub(crate) fn new(inner: reqwest::Body, idle: Duration) -> Self {
         Self {
             inner,
             idle,
             sleep: Box::pin(tokio::time::sleep(idle)),
             armed: false,
-            upload,
         }
     }
 }
@@ -198,12 +189,6 @@ impl http_body::Body for IdleBody {
         let this = self.get_mut();
         if let Poll::Ready(frame) = Pin::new(&mut this.inner).poll_frame(cx) {
             this.armed = false;
-            if frame.is_none() {
-                match this.upload.take() {
-                    Some((guard, status)) if status.is_success() => guard.disarm(),
-                    _ => {}
-                }
-            }
             return Poll::Ready(frame.map(|frame| frame.map_err(Into::into)));
         }
         if !this.armed {

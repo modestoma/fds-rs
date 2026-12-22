@@ -275,29 +275,41 @@ async fn cancellation_during_an_early_success_response_drops_the_source() {
     assert!(dropped.load(Ordering::SeqCst));
 }
 
-/// Once such a response is complete the call succeeds, and the server still
-/// receives the rest of the body.
+/// Once the call succeeded on such a response, the server still receives the
+/// rest of the body, whether or not the operation reads the response's.
 #[tokio::test]
-async fn early_success_does_not_truncate_the_upload() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let client = client(format!("http://{}", listener.local_addr().unwrap()), false);
-    let length = 32 * 1024 * 1024;
-    let source = Generated {
-        count: Arc::new(AtomicUsize::new(0)),
-        dropped: Arc::new(AtomicBool::new(false)),
-    };
-    let body = UploadBody::from_stream(source, length as u64);
-    let upload = tokio::spawn(async move { client.put_object("b", "k", body).send().await });
-    let (mut socket, _) = listener.accept().await.unwrap();
-    let mut header = Vec::new();
-    while !header.ends_with(b"\r\n\r\n") {
-        header.push(socket.read_u8().await.unwrap());
+async fn early_success_does_not_truncate_the_request() {
+    for discards_response in [false, true] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = client(format!("http://{}", listener.local_addr().unwrap()), false);
+        let call = tokio::spawn(async move {
+            // More than the socket buffers hold.
+            let payload = "x".repeat(32 * 1024 * 1024);
+            if discards_response {
+                let request = client.set_object_metadata("b", "k");
+                request.content_type(payload).send().await
+            } else {
+                let request = client.put_object("b", "k", payload.into_bytes());
+                request.send().await.map(drop)
+            }
+        });
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            head.push(socket.read_u8().await.unwrap());
+        }
+        let head = String::from_utf8(head).unwrap();
+        let length = head
+            .lines()
+            .find_map(|line| line.strip_prefix("content-length: "))
+            .unwrap();
+        let response = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}";
+        socket.write_all(response).await.unwrap();
+        call.await.unwrap().unwrap();
+        let mut body = vec![0; length.parse().unwrap()];
+        let received = socket.read_exact(&mut body).await;
+        assert!(received.is_ok(), "{discards_response} {received:?}");
     }
-    let response = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}";
-    socket.write_all(response).await.unwrap();
-    upload.await.unwrap().unwrap();
-    let mut received = vec![0; length];
-    socket.read_exact(&mut received).await.unwrap();
 }
 
 #[tokio::test]

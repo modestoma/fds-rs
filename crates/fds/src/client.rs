@@ -13,6 +13,7 @@ use crate::constant::{HTTP_HEADER_AUTHORIZATION, HTTP_HEADER_DATE};
 use crate::credentials::{Credentials, CredentialsProvider};
 use crate::encoding::{go_query_escape, QueryValues};
 use crate::error::{Dispatch, Error, ErrorKind, JsonResponseSource, ResponseDetails, Result};
+use crate::idle::SourceGuard;
 use crate::object::UserMetadata;
 use http::Method;
 use jiff::Timestamp;
@@ -195,15 +196,16 @@ impl Client {
     /// Run a request and return the raw response. `cdn` is always false in the
     /// request pipeline (only presigned URLs may use the CDN host).
     pub(crate) async fn do_request(&self, req: ClientRequest<'_>) -> Result<reqwest::Response> {
-        self.do_request_redacted(req).await.map(|(resp, _)| resp)
+        let accepted = self.do_request_accepted(req).await?;
+        if let Some(guard) = accepted.source_guard {
+            guard.disarm();
+        }
+        Ok(accepted.response)
     }
 
-    /// [`do_request`](Self::do_request), also returning the redaction policy
-    /// of the credentials the successful attempt used, for body errors.
-    async fn do_request_redacted(
-        &self,
-        req: ClientRequest<'_>,
-    ) -> Result<(reqwest::Response, Redaction)> {
+    /// [`do_request`](Self::do_request) for a caller that can still fail while
+    /// it reads the response.
+    async fn do_request_accepted(&self, req: ClientRequest<'_>) -> Result<Accepted> {
         // Only `Sync` parts of the request may be held across the provider's
         // await: the body is not.
         let target = Target {
@@ -246,7 +248,7 @@ impl Client {
             // rejected response is turned into an error.
             let delay = if eligible {
                 match &result {
-                    Ok(resp) => {
+                    Ok((resp, _)) => {
                         let status = resp.status();
                         let transient = !req.accepted_statuses.contains(&status.as_u16())
                             && crate::retry::is_transient(
@@ -273,9 +275,15 @@ impl Client {
                 // refreshed token changes the URL, a rotated key the signature.
                 attempt = self.prepare_attempt(&target).await?;
             } else {
-                let resp = result?;
+                // Held while the details of a rejection are read: releasing
+                // the source may break the connection.
+                let (resp, source_guard) = result?;
                 return match check_response_status(resp, req.accepted_statuses).await {
-                    Ok(resp) => Ok((resp, redaction)),
+                    Ok(response) => Ok(Accepted {
+                        response,
+                        redaction,
+                        source_guard,
+                    }),
                     Err(error) => Err(redaction.error(error)),
                 };
             }
@@ -328,7 +336,11 @@ impl Client {
         req: ClientRequest<'_>,
         limit: usize,
     ) -> Result<T> {
-        let (mut resp, redaction) = self.do_request_redacted(req).await?;
+        let Accepted {
+            response: mut resp,
+            redaction,
+            source_guard,
+        } = self.do_request_accepted(req).await?;
         let details = response_details(&resp);
         let mut bytes = Vec::new();
         while let Some(chunk) = match resp.chunk().await {
@@ -344,6 +356,9 @@ impl Client {
                 ));
             }
             bytes.extend_from_slice(&chunk);
+        }
+        if let Some(guard) = source_guard {
+            guard.disarm();
         }
         if bytes.is_empty() {
             return Err(redaction.error(
@@ -381,7 +396,7 @@ impl Client {
         body: Option<UploadBody>,
         timeout: Option<Duration>,
         credentials: Option<&Credentials>,
-    ) -> std::result::Result<reqwest::Response, SendFailure> {
+    ) -> std::result::Result<(reqwest::Response, Option<SourceGuard>), SendFailure> {
         // (3) body: optional Content-MD5 (must be set BEFORE signing). The
         // clock starts now: upload progress and the header wait are measured
         // against `read_timeout` from here.
@@ -449,14 +464,12 @@ impl Client {
         // returned type exposes a response URL.
         let raw: http::Response<reqwest::Body> = resp.into();
         let (parts, body) = raw.into_parts();
-        // The response may arrive before the whole body was sent, so the guard
-        // moves into the response body.
-        let upload = source_guard.map(|guard| (guard, parts.status));
-        let body = reqwest::Body::wrap(crate::idle::IdleBody::new(body, idle, upload));
+        let body = reqwest::Body::wrap(crate::idle::IdleBody::new(body, idle));
         let resp = reqwest::Response::from(http::Response::from_parts(parts, body));
 
-        // Status/retry decisions belong to the operation-aware caller.
-        Ok(resp)
+        // Status/retry decisions belong to the operation-aware caller, and so
+        // does the guard: the body may not be fully sent yet.
+        Ok((resp, source_guard))
     }
 
     /// Build the request URL. The object name is `go_query_escape`d then
@@ -496,6 +509,15 @@ impl Client {
 
         url::Url::parse(&s).map_err(|e| Error::invalid_input(format!("build_request_url: {e}")))
     }
+}
+
+/// A response whose status the operation accepts.
+struct Accepted {
+    response: reqwest::Response,
+    /// Of the credentials the successful attempt used, for body errors.
+    redaction: Redaction,
+    /// Of the request body; disarmed once the operation succeeded.
+    source_guard: Option<SourceGuard>,
 }
 
 const DIAGNOSTIC_LIMIT: usize = 8192;
