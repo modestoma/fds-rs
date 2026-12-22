@@ -4,8 +4,9 @@
 //! ([`ReplaySafety`]): reads may be retried once a [`RetryPolicy`] is set,
 //! idempotent writes only when the policy (or the request's [`RetryMode`])
 //! also enables them, and every other operation is sent exactly once.
-use crate::{Dispatch, Error, ErrorKind, Result};
+use crate::{time::parse_http_date, Dispatch, Error, ErrorKind, Result};
 use http::StatusCode;
+use jiff::Timestamp;
 use reqwest::header::HeaderMap;
 use std::{
     collections::hash_map::RandomState,
@@ -158,12 +159,9 @@ fn retry_after(value: &str) -> Option<Duration> {
         // Overflow is an excessive hint, never permission for an early retry.
         return Some(Duration::from_secs(value.parse().unwrap_or(u64::MAX)));
     }
-    let date = chrono::DateTime::parse_from_rfc2822(value).ok()?;
-    Some(
-        (date.with_timezone(&chrono::Utc) - chrono::Utc::now())
-            .to_std()
-            .unwrap_or_default(),
-    )
+    let wait = parse_http_date(value)?.duration_since(Timestamp::now());
+    // Negative for a date in the past: no wait.
+    Some(Duration::try_from(wait).unwrap_or_default())
 }
 
 /// Per-request override of the client's [`RetryPolicy`] for an idempotent
@@ -271,7 +269,7 @@ mod tests {
             .unwrap()
             .is_zero());
         assert!(retry_after("nonsense").is_none());
-        let future = (chrono::Utc::now() + chrono::Duration::seconds(30)).to_rfc2822();
+        let future = crate::time::http_date(Timestamp::now() + Duration::from_secs(30));
         assert!(retry_after(&future).unwrap() > Duration::from_secs(28));
         assert!(RetryPolicy::default().delay(0, None).is_none());
         assert!(RetryPolicy::new(101, Duration::from_secs(1), Duration::from_secs(2)).is_err());

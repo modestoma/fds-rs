@@ -18,8 +18,8 @@ pub enum ObjectCmd {
         #[command(flatten)]
         metadata: MetadataArgs,
         /// Response-signature expiration (RFC3339), not object TTL
-        #[arg(long)]
-        expires: Option<chrono::DateTime<chrono::Utc>>,
+        #[arg(long, value_parser = crate::time::parse)]
+        expires: Option<jiff::Timestamp>,
         #[arg(long)]
         expect: Option<String>,
         #[arg(long)]

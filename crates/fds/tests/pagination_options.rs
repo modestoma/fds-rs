@@ -1,8 +1,8 @@
-use chrono::{TimeZone, Utc};
 use fds::acl::{AccessControlList, AclAction, BucketCannedAcl};
 use fds::object::ListObjects;
 use fds::Client;
 use futures_util::{pin_mut, StreamExt};
+use jiff::Timestamp;
 use mockito::{Matcher, Server};
 
 fn client(server: &Server) -> Client {
@@ -273,7 +273,7 @@ async fn signature_expiry_is_milliseconds_and_omitted_by_default() {
     let mut s = Server::new_async().await;
     let c = client(&s);
     let timestamp = 1_900_000_000_123i64;
-    let expires = Utc.timestamp_millis_opt(timestamp).unwrap();
+    let expires = Timestamp::from_millisecond(timestamp).unwrap();
     for expiry in [Some(expires), None] {
         let query = expiry
             .map(|_| format!("expires={timestamp}"))

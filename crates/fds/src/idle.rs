@@ -6,6 +6,8 @@
 //!
 //! - wraps every request body in [`TrackedBody`], which records the time of the
 //!   last chunk handed to the transport in a shared [`ProgressClock`];
+//! - releases that body's source once the operation is abandoned or fails
+//!   ([`SourceGuard`]);
 //! - races each send against [`ProgressClock::stalled`], which completes once
 //!   neither upload progress nor response headers occurred for the idle period
 //!   (for bodyless requests this is a deadline from the start of the attempt);
@@ -18,7 +20,7 @@ use std::{
     pin::Pin,
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc,
+        Arc, Mutex, MutexGuard, PoisonError,
     },
     task::{ready, Context, Poll},
     time::Duration,
@@ -74,21 +76,37 @@ impl ProgressClock {
 
 type ByteStream = Pin<Box<dyn Stream<Item = io::Result<Bytes>> + Send>>;
 
+/// What a [`TrackedBody`] still has to send; `None` once released.
+#[derive(Clone)]
+struct SharedSource(Arc<Mutex<Option<BodySource>>>);
+
+struct BodySource {
+    inner: ByteStream,
+    pending: Bytes,
+}
+
+impl SharedSource {
+    fn lock(&self) -> MutexGuard<'_, Option<BodySource>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 /// A request body stream that yields at most [`MAX_PIECE`] bytes at a time and
 /// records progress on the clock whenever the transport pulls a piece.
 pub(crate) struct TrackedBody {
-    inner: ByteStream,
-    pending: Bytes,
+    source: SharedSource,
     clock: Arc<ProgressClock>,
 }
 
 impl TrackedBody {
-    pub(crate) fn new(inner: ByteStream, clock: Arc<ProgressClock>) -> Self {
-        Self {
+    /// The body to hand to the transport, and the guard its sender keeps.
+    pub(crate) fn new(inner: ByteStream, clock: Arc<ProgressClock>) -> (Self, SourceGuard) {
+        let source = SharedSource(Arc::new(Mutex::new(Some(BodySource {
             inner,
             pending: Bytes::new(),
-            clock,
-        }
+        }))));
+        let guard = SourceGuard(Some(source.clone()));
+        (Self { source, clock }, guard)
     }
 }
 
@@ -96,16 +114,44 @@ impl Stream for TrackedBody {
     type Item = io::Result<Bytes>;
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        let this = self.get_mut();
-        while this.pending.is_empty() {
-            match ready!(this.inner.as_mut().poll_next(cx)) {
-                Some(Ok(bytes)) => this.pending = bytes,
+        let mut source = self.source.lock();
+        let Some(BodySource { inner, pending }) = source.as_mut() else {
+            return Poll::Ready(Some(Err(io::Error::other("upload was abandoned"))));
+        };
+        while pending.is_empty() {
+            match ready!(inner.as_mut().poll_next(cx)) {
+                Some(Ok(bytes)) => *pending = bytes,
                 other => return Poll::Ready(other),
             }
         }
-        let piece = this.pending.split_to(this.pending.len().min(MAX_PIECE));
-        this.clock.touch();
+        let piece = pending.split_to(pending.len().min(MAX_PIECE));
+        self.clock.touch();
         Poll::Ready(Some(Ok(piece)))
+    }
+}
+
+/// Releases the source of a [`TrackedBody`] when dropped, unless disarmed.
+///
+/// The operation keeps it until it has succeeded. Dropping the transport's
+/// future does not release the source by itself: since 1.11, hyper keeps a
+/// closing connection, and the request body with it, until the bytes it
+/// already buffered are flushed, which a stalled peer delays indefinitely. A
+/// response, too, may arrive before the whole body was sent.
+pub(crate) struct SourceGuard(Option<SharedSource>);
+
+impl SourceGuard {
+    /// Leave the rest of the body to the transport: the operation succeeded,
+    /// but the server may still be reading.
+    pub(crate) fn disarm(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for SourceGuard {
+    fn drop(&mut self) {
+        // Taken out first, so that the caller's stream drops unlocked.
+        let source = self.0.as_ref().and_then(|source| source.lock().take());
+        drop(source);
     }
 }
 
@@ -179,7 +225,7 @@ mod tests {
             Ok(Bytes::new()),
             Ok(Bytes::from_static(b"x")),
         ]);
-        let mut body = TrackedBody::new(Box::pin(source), clock.clone());
+        let (mut body, _guard) = TrackedBody::new(Box::pin(source), clock.clone());
         let idle = Duration::from_millis(100);
         let mut sizes = Vec::new();
         while let Some(piece) = body.next().await {
@@ -194,5 +240,29 @@ mod tests {
         tokio::time::timeout(Duration::ZERO, clock.stalled(idle))
             .await
             .expect("stalled once idle elapsed since the last pull");
+    }
+
+    #[tokio::test]
+    async fn guard_releases_the_source_unless_disarmed() {
+        for disarm in [false, true] {
+            let alive = Arc::new(());
+            let held = alive.clone();
+            let source = futures_util::stream::iter([Bytes::from_static(b"a"), Bytes::new()]).map(
+                move |bytes| {
+                    let _ = &held;
+                    Ok(bytes)
+                },
+            );
+            let (mut body, guard) = TrackedBody::new(Box::pin(source), ProgressClock::new());
+            if disarm {
+                guard.disarm();
+                assert_eq!(body.next().await.unwrap().unwrap(), "a");
+                assert_eq!(Arc::strong_count(&alive), 2);
+            } else {
+                drop(guard);
+                assert_eq!(Arc::strong_count(&alive), 1);
+                assert!(body.next().await.unwrap().is_err());
+            }
+        }
     }
 }

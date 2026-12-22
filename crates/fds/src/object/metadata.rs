@@ -6,8 +6,8 @@ use crate::client::ClientRequest;
 use crate::metadata::{write_metadata_methods, WriteMetadata};
 use crate::{Client, Result};
 use bytes::Bytes;
-use chrono::{DateTime, Utc};
 use http::Method;
+use jiff::Timestamp;
 use serde::Deserialize;
 use std::time::Duration;
 
@@ -22,7 +22,7 @@ crate::de::lenient! {
         pub size: u64,
         /// Upload time, decoded from Unix epoch milliseconds; a negative or
         /// unrepresentable timestamp is a protocol violation.
-        pub upload_time: Option<DateTime<Utc>> => "crate::de::opt_millis",
+        pub upload_time: Option<Timestamp> => "crate::de::opt_millis",
         pub storage_class: Option<StorageClass>,
         /// The metadata the service lists for the object; its
         /// [`entries`](ObjectMetadata::entries) are every listed entry.

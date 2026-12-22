@@ -5,8 +5,8 @@ use super::{UploadBody, UserMetadata};
 use crate::client::ClientRequest;
 use crate::metadata::WriteMetadata;
 use crate::{Client, Result};
-use chrono::{DateTime, Utc};
 use http::Method;
+use jiff::Timestamp;
 use reqwest::header::HeaderMap;
 use serde::Deserialize;
 use std::time::Duration;
@@ -23,7 +23,7 @@ pub struct PutObject {
     content_disposition: Option<String>,
     expect: Option<String>,
     metadata: WriteMetadata,
-    expires: Option<DateTime<Utc>>,
+    expires: Option<Timestamp>,
     timeout: Option<Duration>,
     retry: crate::RetryMode,
 }
@@ -47,7 +47,7 @@ crate::de::lenient! {
         pub signature: String,
         /// When [`signature`](Self::signature) expires, decoded from Unix
         /// epoch milliseconds; not an object TTL.
-        pub expires: Option<DateTime<Utc>> => "crate::de::opt_millis",
+        pub expires: Option<Timestamp> => "crate::de::opt_millis",
         pub outside_access: bool,
     }
 }
@@ -60,7 +60,7 @@ impl PutObject {
         self
     }
     /// Response-signature expiry in UTC, not object TTL.
-    pub fn expires(mut self, expires: DateTime<Utc>) -> Self {
+    pub fn expires(mut self, expires: Timestamp) -> Self {
         self.expires = Some(expires);
         self
     }
@@ -153,7 +153,7 @@ impl PutObject {
         cr.body = Some(self.body);
         if let Some(expires) = self.expires {
             cr.query
-                .add("expires", expires.timestamp_millis().to_string());
+                .add("expires", crate::time::epoch_millis(expires).to_string());
         }
         self.client.do_json(cr).await
     }

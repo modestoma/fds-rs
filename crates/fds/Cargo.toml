@@ -25,16 +25,21 @@ path = "src/lib.rs"
 # rt: spawn_blocking/JoinSet/yield_now; macros: select!; sync: the token
 # refresh single flight; cslb adds net.
 tokio = { version = "1", features = ["rt", "macros", "sync", "fs", "io-util", "time"] }
-reqwest = { version = "0.12.28", default-features = false, features = ["rustls-tls", "stream"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "stream"] }
+# The TLS backend given to reqwest (src/tls.rs): ring and the Mozilla roots.
+# Must stay the rustls version reqwest uses.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 url = "2"
 percent-encoding = "2"
-chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
-hmac = "0.12"
-sha1 = "0.10"
-md-5 = "0.10"
-base64 = "0.22"
+# Public API: `jiff::Timestamp`. Only UTC instants, so no time zone database.
+jiff = { version = "1", default-features = false, features = ["std", "serde"] }
+hmac = "0.13"
+sha1 = "0.11"
+md-5 = "0.11"
+base64 = "0.23"
 hex = "0.4"
 bytes = "1"
 http = "1"
@@ -44,7 +49,7 @@ futures-util = "0.3"
 tracing = "0.1"
 
 # Optional features
-governor = { version = "0.6", optional = true }        # manager rate limiting
+governor = { version = "0.10", optional = true }        # manager rate limiting
 
 [features]
 default = ["manager"]
@@ -53,11 +58,12 @@ manager = ["dep:governor", "tokio-util/rt"]
 cslb = ["tokio/net"]
 
 [dev-dependencies]
-tokio = { version = "1", features = ["full", "test-util"] }
-mockito = "1"
+# tokio/parking_lot, which "full" and mockito's default features enable, needs a
+# newer Rust than the MSRV since tokio 1.55.
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-std", "signal", "test-util"] }
+mockito = { version = "1", default-features = false, features = ["color"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-chrono = { version = "0.4", default-features = false, features = ["std"] }
 
 [[example]]
 name = "download"

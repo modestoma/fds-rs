@@ -6,7 +6,7 @@ use futures_util::{Stream, StreamExt};
 use reqwest::header::{HeaderMap, HeaderValue};
 use tokio_util::io::ReaderStream;
 
-use crate::idle::{ProgressClock, TrackedBody};
+use crate::idle::{ProgressClock, SourceGuard, TrackedBody};
 use crate::{Error, Result};
 
 type ByteStream = Pin<Box<dyn Stream<Item = io::Result<Bytes>> + Send>>;
@@ -95,13 +95,14 @@ impl UploadBody {
     }
 
     /// Finalize headers and build the single-use HTTP body. Every piece the
-    /// transport pulls (at most 64 KiB) records progress on `clock`.
+    /// transport pulls (at most 64 KiB) records progress on `clock`. Dropping
+    /// the guard releases the body's source.
     pub(crate) fn prepare(
         self,
         headers: &mut HeaderMap,
         calculate_md5: bool,
         clock: Arc<ProgressClock>,
-    ) -> Result<reqwest::Body> {
+    ) -> Result<(reqwest::Body, SourceGuard)> {
         // Finalize body headers before signing. Never permit metadata to replace framing.
         if headers.contains_key("transfer-encoding") || headers.contains_key("content-length") {
             return Err(Error::invalid_input(
@@ -157,7 +158,8 @@ impl UploadBody {
                 Box::pin(stream)
             }
         };
-        Ok(reqwest::Body::wrap_stream(TrackedBody::new(stream, clock)))
+        let (body, guard) = TrackedBody::new(stream, clock);
+        Ok((reqwest::Body::wrap_stream(body), guard))
     }
 }
 
@@ -178,14 +180,12 @@ mod tests {
             assert_eq!(bytes.as_ptr(), pointer);
         }
         let mut headers = HeaderMap::new();
-        let http_body = body
+        let (http_body, _guard) = body
             .prepare(&mut headers, false, ProgressClock::new())
             .unwrap();
-        let request = reqwest::Client::new()
-            .put("http://localhost/")
-            .body(http_body)
-            .build()
-            .unwrap();
+        let url = "http://localhost/".parse().unwrap();
+        let mut request = reqwest::Request::new(http::Method::PUT, url);
+        *request.body_mut() = Some(http_body);
         assert!(request.try_clone().is_none());
         assert_eq!(headers["content-length"], "1024");
     }

@@ -546,7 +546,7 @@ async fn discovery_needs_no_keys_and_oauth_exchange_authenticates_app_listing() 
     let files = Files::new();
     let input=files.write("oauth.json",json!({"app_id":"app","oauth_app_id":"provider-app","access_token":"provider-secret","provider":"QQ"}).to_string());
     let exchange=server.mock("GET","/").match_query(Matcher::UrlEncoded("storageAccessToken".into(),"".into())).match_header("authorization","OAuth")
-        .with_body(json!({"token":"storage-secret","expireTime":(chrono::Utc::now()+chrono::Duration::hours(1)).timestamp_millis()}).to_string()).create_async().await;
+        .with_body(json!({"token":"storage-secret","expireTime":(jiff::Timestamp::now()+Duration::from_secs(3600)).as_millisecond()}).to_string()).create_async().await;
     let list = server
         .mock("GET", "/")
         .match_query(Matcher::UrlEncoded("appId".into(), "app".into()))
@@ -599,7 +599,7 @@ fn issuing_exchange(
         .with_body_from_request(move |_| {
             let mut issued = issued.lock().unwrap();
             let token = format!("storage-secret-{}", issued.len());
-            let expires = chrono::Utc::now().timestamp_millis() + lifetime_ms;
+            let expires = jiff::Timestamp::now().as_millisecond() + lifetime_ms;
             issued.push((token.clone(), expires));
             json!({"token": token, "expireTime": expires})
                 .to_string()
@@ -623,7 +623,7 @@ async fn slow_listing(
             let token = query_value(request, "storageAccessToken").unwrap_or_default();
             seen.lock()
                 .unwrap()
-                .push((token.to_owned(), chrono::Utc::now().timestamp_millis()));
+                .push((token.to_owned(), jiff::Timestamp::now().as_millisecond()));
             std::thread::sleep(Duration::from_millis(250));
             let page: usize = query_value(request, "marker")
                 .and_then(|marker| marker.parse().ok())
@@ -863,7 +863,7 @@ async fn read_retries_and_presign_metadata_reach_the_sdk() {
     let expected = client
         .presign_object("b", "k")
         .method(http::Method::PUT)
-        .expires_at(chrono::DateTime::from_timestamp_millis(expiration).unwrap())
+        .expires_at(jiff::Timestamp::from_millisecond(expiration).unwrap())
         .content_type("text/plain")
         .build()
         .unwrap();
@@ -1166,4 +1166,84 @@ async fn empty_and_prefixed_user_metadata_keys_fail_before_sending() {
         }
     }
     any.assert_async().await;
+}
+
+#[tokio::test]
+async fn expires_accepts_rfc3339_and_its_looser_spellings() {
+    let mut server = Server::new_async().await;
+    let put = server
+        .mock("PUT", "/b/k")
+        .match_query(Matcher::UrlEncoded(
+            "expires".into(),
+            "1893456000000".into(),
+        ))
+        .with_body("{}")
+        .expect(10)
+        .create_async()
+        .await;
+    let expires = |value| {
+        let args = ["object", "put", "b", "k", "--text", "x", "--expires", value];
+        let origin = server.url();
+        async move { run(&origin, &args).await }
+    };
+    for value in [
+        "2030-01-01T00:00:00Z",
+        "2030-01-01t00:00:00.000z",
+        "2030-01-01T08:00:00+08:00",
+        "2030-01-01 08:00:00+0800",
+        "2030-01-01 08:00:00 +08:00",
+        "2030-01-01 08:00:00 +0800",
+        "2030-01-01 00:00:00 UTC",
+        "2030-01-01T00:00:00utc",
+        "2030-1-1 0:0:0 Z",
+        "  2030-01-01T00:00:00Z ",
+    ] {
+        success(&expires(value).await);
+    }
+    put.assert_async().await;
+    for value in [
+        "",
+        "tomorrow",
+        "1893456000",
+        "2030-01-01",
+        "2030-01-01T00:00:00",
+        "2030-01-01 00:00:00 CST",
+        "2030-02-30T00:00:00Z",
+    ] {
+        assert_eq!(expires(value).await.status.code(), Some(2), "{value:?}");
+    }
+}
+
+#[tokio::test]
+async fn listed_times_keep_their_output_format() {
+    let mut server = Server::new_async().await;
+    let cases = [
+        ("2024-01-02T03:04:05Z", "2024-01-02T03:04:05Z"),
+        ("2024-01-02T03:04:05.000Z", "2024-01-02T03:04:05Z"),
+        ("2024-01-02T11:04:05.5+08:00", "2024-01-02T03:04:05.500Z"),
+        ("2024-01-02T03:04:05.120Z", "2024-01-02T03:04:05.120Z"),
+        ("2024-01-02T03:04:05.12345Z", "2024-01-02T03:04:05.123450Z"),
+        (
+            "2024-01-02T03:04:05.12345678Z",
+            "2024-01-02T03:04:05.123456780Z",
+        ),
+    ];
+    let objects: Vec<_> = cases
+        .iter()
+        .map(|(sent, _)| json!({"name": sent, "lastModified": sent, "uploadTime": 1}))
+        .collect();
+    let list = server
+        .mock("GET", "/b")
+        .match_query(Matcher::Any)
+        .with_body(json!({"objects": objects}).to_string())
+        .create_async()
+        .await;
+    let result = run(&server.url(), &["object", "list", "b"]).await;
+    success(&result);
+    list.assert_async().await;
+    let output = value(&result);
+    for (index, (_, printed)) in cases.iter().enumerate() {
+        assert_eq!(output["objects"][index]["lastModified"], *printed);
+        assert_eq!(output["objects"][index]["uploadTime"], 1);
+    }
 }

@@ -2,8 +2,8 @@
 //! listing. See docs/protocol.md for protocol evidence, provisioning
 //! prerequisites and refresh semantics.
 use crate::{client::ClientRequest, Client, ClientBuilder, Error, ErrorKind, Result};
-use chrono::{DateTime, Utc};
 use http::Method;
+use jiff::Timestamp;
 use reqwest::header::HeaderValue;
 use std::fmt;
 use std::time::Duration;
@@ -59,7 +59,7 @@ impl OAuthProvider {
 pub struct StorageAccessToken {
     app_id: String,
     token: String,
-    expires_at: DateTime<Utc>,
+    expires_at: Timestamp,
 }
 impl fmt::Debug for StorageAccessToken {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -74,11 +74,11 @@ impl StorageAccessToken {
     pub fn token(&self) -> &str {
         &self.token
     }
-    pub fn expires_at(&self) -> DateTime<Utc> {
+    pub fn expires_at(&self) -> Timestamp {
         self.expires_at
     }
     pub fn is_expired(&self) -> bool {
-        self.expires_at <= Utc::now()
+        self.expires_at <= Timestamp::now()
     }
     pub(crate) fn validate(&self) -> Result<()> {
         nonempty(&self.token)?;
@@ -321,8 +321,8 @@ impl ExchangeStorageToken {
         let token = StorageAccessToken {
             app_id: self.app_id,
             token: wire.token,
-            expires_at: DateTime::from_timestamp_millis(wire.expire_time)
-                .ok_or_else(|| Error::protocol("invalid storage token expiration"))?,
+            expires_at: Timestamp::from_millisecond(wire.expire_time)
+                .map_err(|_| Error::protocol("invalid storage token expiration"))?,
         };
         token.validate().map_err(|e| {
             Error::protocol("exchange returned an unusable storage token").with_source(e)
@@ -351,7 +351,7 @@ pub struct AppBucket {
     /// Creation time, decoded from the Unix epoch milliseconds documented by
     /// Bucket.yaml.
     #[serde(deserialize_with = "crate::de::millis")]
-    pub creation_time: DateTime<Utc>,
+    pub creation_time: Timestamp,
     /// Bytes used.
     pub used_space: u64,
     /// Number of objects (`numObjects`).

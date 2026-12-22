@@ -8,9 +8,10 @@ use crate::constant::HTTP_HEADER_GALAXY_ACCESS_KEY_ID;
 use crate::constant::HTTP_HEADER_SIGNATURE;
 use crate::encoding::QueryValues;
 use crate::metadata::WriteMetadata;
+use crate::time::epoch_millis;
 use crate::{Client, Error, Result};
-use chrono::{DateTime, Utc};
 use http::Method;
+use jiff::Timestamp;
 use reqwest::header::HeaderMap;
 use std::time::Duration;
 use url::Url;
@@ -39,7 +40,7 @@ pub struct PresignObject {
 
 #[derive(Debug, Clone, Copy)]
 enum Expiration {
-    At(DateTime<Utc>),
+    At(Timestamp),
     In(Duration),
 }
 
@@ -53,7 +54,7 @@ impl PresignObject {
 
     /// Expire at an absolute UTC instant, encoded as milliseconds on the wire.
     /// Either this or [`expires_in`](Self::expires_in) is required.
-    pub fn expires_at(mut self, expiration: DateTime<Utc>) -> Self {
+    pub fn expires_at(mut self, expiration: Timestamp) -> Self {
         self.expiration = Some(Expiration::At(expiration));
         self
     }
@@ -120,7 +121,7 @@ impl PresignObject {
             .client
             .build_request_url(&self.bucket, &self.object, "", self.cdn)?;
 
-        let expires_ms = expiration.timestamp_millis();
+        let expires_ms = epoch_millis(expiration);
         let mut params = QueryValues::new();
         if self.method == Method::HEAD {
             params.add("metadata", "");
@@ -153,17 +154,15 @@ fn parse_verbatim(url: &str) -> Result<Url> {
     }
 }
 
-fn expires_after(lifetime: Duration) -> Result<DateTime<Utc>> {
+fn expires_after(lifetime: Duration) -> Result<Timestamp> {
     if lifetime.as_millis() == 0 {
         return Err(Error::invalid_input(
             "presign lifetime must be at least one millisecond",
         ));
     }
-    let delta = chrono::Duration::from_std(lifetime)
-        .map_err(|_| Error::invalid_input("presign lifetime overflow"))?;
-    Utc::now()
-        .checked_add_signed(delta)
-        .ok_or_else(|| Error::invalid_input("presign expiration overflow"))
+    Timestamp::now()
+        .checked_add(lifetime)
+        .map_err(|_| Error::invalid_input("presign expiration overflow"))
 }
 
 impl Client {

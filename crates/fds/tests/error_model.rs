@@ -250,7 +250,7 @@ async fn debug_is_diagnostic_and_omits_credentials() {
         .with_body(
             serde_json::json!({
                 "token": "private-storage-token",
-                "expireTime": (chrono::Utc::now() + chrono::Duration::days(1)).timestamp_millis(),
+                "expireTime": (jiff::Timestamp::now() + std::time::Duration::from_secs(86_400)).as_millisecond(),
             })
             .to_string(),
         )

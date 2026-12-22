@@ -184,8 +184,8 @@ fn grant(id: &str, permission: GrantPermission, grant_type: GrantType) -> Access
     acl
 }
 
-fn at(millis: i64) -> chrono::DateTime<chrono::Utc> {
-    chrono::DateTime::from_timestamp_millis(millis).unwrap()
+fn at(millis: i64) -> jiff::Timestamp {
+    jiff::Timestamp::from_millisecond(millis).unwrap()
 }
 
 const ACL_BODY: &str = r#"{"accessControlList":[],"owner":{"id":"o","displayName":""}}"#;

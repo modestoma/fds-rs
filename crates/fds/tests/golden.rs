@@ -117,7 +117,7 @@ fn golden_presigned_urls() {
     let c = client(&fx);
     assert!(!fx.presigned_urls.is_empty());
     for case in &fx.presigned_urls {
-        let expiration = chrono::DateTime::from_timestamp_millis(case.expiration_millis).unwrap();
+        let expiration = jiff::Timestamp::from_millisecond(case.expiration_millis).unwrap();
         let mut request = c
             .presign_object(&case.bucket, &case.object)
             .method(parse_method(&case.method))

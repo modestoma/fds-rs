@@ -22,7 +22,7 @@ async fn file_digest(path: &Path) -> Result<(u64, String), Box<dyn Error>> {
         hash.update(&buffer[..count]);
         size += count as u64;
     }
-    Ok((size, format!("{:x}", hash.finalize())))
+    Ok((size, hex::encode(hash.finalize())))
 }
 
 #[tokio::main]
@@ -71,7 +71,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         received += chunk.len() as u64;
         hash.update(&chunk);
     }
-    let actual_md5 = format!("{:x}", hash.finalize());
+    let actual_md5 = hex::encode(hash.finalize());
     if received != expected_size || actual_md5 != expected_md5 {
         return Err("downloaded content differs from local file".into());
     }

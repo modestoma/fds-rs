@@ -1,8 +1,8 @@
 use bytes::Bytes;
-use chrono::{TimeZone, Utc};
 use fds::object::UploadBody;
 use fds::Client;
 use futures_util::stream;
+use jiff::Timestamp;
 use std::{
     io,
     sync::{
@@ -38,7 +38,7 @@ async fn owned_put_and_stream_preserve_wire_headers_and_expiry() {
         .create_async()
         .await;
     let client = client(server.url(), true);
-    let expiry = Utc.timestamp_millis_opt(1700000000000).unwrap();
+    let expiry = Timestamp::from_millisecond(1_700_000_000_000).unwrap();
     let result = client
         .put_object("bucket", "a/b +", b"hello".to_vec())
         .content_type("text/plain")
@@ -213,6 +213,103 @@ async fn large_generated_upload_is_backpressured_and_cancellation_drops_source()
     let stopped = count.load(Ordering::SeqCst);
     tokio::time::sleep(Duration::from_millis(30)).await;
     assert_eq!(stopped, count.load(Ordering::SeqCst));
+}
+
+/// The server rejects the upload before reading its body, then either stops
+/// reading or keeps discarding what arrives. The error keeps the response's
+/// details, and the source is gone with it.
+#[tokio::test]
+async fn early_rejection_drops_the_source_after_the_error_body_is_read() {
+    for discards in [false, true] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = client(format!("http://{}", listener.local_addr().unwrap()), false);
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buffer = vec![0; 64 * 1024];
+            assert!(socket.read(&mut buffer).await.unwrap() > 0);
+            let head = b"HTTP/1.1 403 Forbidden\r\nContent-Length: 16\r\n\r\n";
+            socket.write_all(head).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            socket.write_all(b"quota is used up").await.unwrap();
+            while discards && matches!(socket.read(&mut buffer).await, Ok(1..)) {}
+            // Keep the connection open.
+            std::future::pending::<()>().await;
+        });
+        let dropped = Arc::new(AtomicBool::new(false));
+        let source = Generated {
+            count: Arc::new(AtomicUsize::new(0)),
+            dropped: dropped.clone(),
+        };
+        let body = UploadBody::from_stream(source, 1_u64 << 40);
+        let error = client.put_object("b", "k", body).send().await.unwrap_err();
+        assert_eq!(error.kind(), fds::ErrorKind::PermissionDenied);
+        let details = error.response().unwrap();
+        assert_eq!(details.diagnostic_body(), "quota is used up");
+        assert!(dropped.load(Ordering::SeqCst), "discards: {discards}");
+        server.abort();
+    }
+}
+
+/// A success status that arrives before the whole body was sent. Cancelling
+/// the call while it still reads that response drops the source.
+#[tokio::test]
+async fn cancellation_during_an_early_success_response_drops_the_source() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client = client(format!("http://{}", listener.local_addr().unwrap()), false);
+    let dropped = Arc::new(AtomicBool::new(false));
+    let source = Generated {
+        count: Arc::new(AtomicUsize::new(0)),
+        dropped: dropped.clone(),
+    };
+    let body = UploadBody::from_stream(source, 1_u64 << 40);
+    let task = tokio::spawn(async move { client.put_object("b", "k", body).send().await });
+    let (mut socket, _) = listener.accept().await.unwrap();
+    assert!(socket.read(&mut [0; 4096]).await.unwrap() > 0);
+    // The response body never completes, and nothing more is read.
+    let head = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{";
+    socket.write_all(head).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!dropped.load(Ordering::SeqCst));
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    assert!(dropped.load(Ordering::SeqCst));
+}
+
+/// Once the call succeeded on such a response, the server still receives the
+/// rest of the body, whether or not the operation reads the response's.
+#[tokio::test]
+async fn early_success_does_not_truncate_the_request() {
+    for discards_response in [false, true] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = client(format!("http://{}", listener.local_addr().unwrap()), false);
+        let call = tokio::spawn(async move {
+            // More than the socket buffers hold.
+            let payload = "x".repeat(32 * 1024 * 1024);
+            if discards_response {
+                let request = client.set_object_metadata("b", "k");
+                request.content_type(payload).send().await
+            } else {
+                let request = client.put_object("b", "k", payload.into_bytes());
+                request.send().await.map(drop)
+            }
+        });
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            head.push(socket.read_u8().await.unwrap());
+        }
+        let head = String::from_utf8(head).unwrap();
+        let length = head
+            .lines()
+            .find_map(|line| line.strip_prefix("content-length: "))
+            .unwrap();
+        let response = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}";
+        socket.write_all(response).await.unwrap();
+        call.await.unwrap().unwrap();
+        let mut body = vec![0; length.parse().unwrap()];
+        let received = socket.read_exact(&mut body).await;
+        assert!(received.is_ok(), "{discards_response} {received:?}");
+    }
 }
 
 #[tokio::test]

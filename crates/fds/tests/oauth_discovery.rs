@@ -1,13 +1,13 @@
-use chrono::{Duration, Utc};
 use fds::oauth::{ExchangeStorageToken, FdsServiceClient, OAuthProvider};
 use fds::Client;
+use jiff::{SignedDuration, Timestamp};
 use mockito::{Matcher, Server};
 
 fn request(service: &FdsServiceClient, provider: OAuthProvider) -> ExchangeStorageToken {
     service.exchange_storage_token("app +&中", "oauth-app", "oauth-secret +&%中", provider)
 }
 fn response() -> String {
-    serde_json::json!({"token":"storage-secret +&%中", "expireTime":(Utc::now()+Duration::days(7)).timestamp_millis()}).to_string()
+    serde_json::json!({"token":"storage-secret +&%中", "expireTime":(Timestamp::now()+SignedDuration::from_hours(7*24)).as_millisecond()}).to_string()
 }
 async fn token(server: &mut Server) -> fds::oauth::StorageAccessToken {
     let mock = server
@@ -105,7 +105,13 @@ async fn exchange_encodes_every_provider_field_and_utc_milliseconds() {
             .await;
         let input_debug = format!("{input:?}");
         let token = input.send().await.unwrap();
-        assert!((token.expires_at() - Utc::now()).num_days() >= 6);
+        assert!(
+            token
+                .expires_at()
+                .duration_since(Timestamp::now())
+                .as_hours()
+                >= 6 * 24
+        );
         assert!(!token.is_expired());
         for debug in [input_debug, format!("{token:?}")] {
             assert!(!debug.contains("secret"));
@@ -166,7 +172,7 @@ async fn oauth_operations_use_bound_app_token_and_reject_presigning() {
     }
     let presign = client
         .presign_object("b", "o")
-        .expires_at(Utc::now() + Duration::minutes(1))
+        .expires_at(Timestamp::now() + SignedDuration::from_mins(1))
         .build();
     assert!(presign.is_err());
 }
@@ -225,7 +231,7 @@ async fn token_errors_never_retain_response_secrets_and_exchange_is_not_retried(
 async fn expired_clones_fail_locally_and_refresh_is_explicit() {
     let mut server = Server::new_async().await;
     let mock = server.mock("GET", "/").match_query(Matcher::Any)
-        .with_body(serde_json::json!({"token":"short-lived", "expireTime":(Utc::now()+Duration::seconds(1)).timestamp_millis()}).to_string())
+        .with_body(serde_json::json!({"token":"short-lived", "expireTime":(Timestamp::now()+SignedDuration::from_secs(1)).as_millisecond()}).to_string())
         .expect(1).create_async().await;
     let service = FdsServiceClient::new(server.url()).unwrap();
     let token = request(&service, OAuthProvider::QQ).send().await.unwrap();
@@ -237,7 +243,8 @@ async fn expired_clones_fail_locally_and_refresh_is_explicit() {
         .unwrap();
     let clone = client.clone();
     tokio::time::sleep(
-        (expiry - Utc::now()).to_std().unwrap_or_default() + std::time::Duration::from_millis(20),
+        std::time::Duration::try_from(expiry.duration_since(Timestamp::now())).unwrap_or_default()
+            + std::time::Duration::from_millis(20),
     )
     .await;
     for client in [&client, &clone] {

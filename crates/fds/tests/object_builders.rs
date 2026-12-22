@@ -1,7 +1,7 @@
-use chrono::{TimeZone, Utc};
 use fds::object::{ByteRange, UploadBody, UserMetadata};
 use fds::Client;
 use http::Method;
+use jiff::Timestamp;
 use std::time::Duration;
 
 fn client(endpoint: impl Into<String>) -> Client {
@@ -194,7 +194,7 @@ async fn output_preserves_errors_and_body_length() {
 #[test]
 fn presign_builder_keeps_milliseconds_and_validates_lifetimes() {
     let client = client("https://cnbj1.fds.api.xiaomi.com");
-    let expiry = Utc.timestamp_millis_opt(1_800_000_000_123).unwrap();
+    let expiry = Timestamp::from_millisecond(1_800_000_000_123).unwrap();
     let url = client
         .presign_object("b", "a/b +")
         .method(Method::HEAD)
@@ -215,13 +215,13 @@ fn presign_builder_keeps_milliseconds_and_validates_lifetimes() {
     let missing = client.presign_object("b", "o").build().unwrap_err();
     assert_eq!(missing.kind(), fds::ErrorKind::InvalidInput);
     // A relative lifetime is resolved when `build` runs.
-    let before = Utc::now().timestamp_millis();
+    let before = Timestamp::now().as_millisecond();
     let url = client
         .presign_object("b", "o")
         .expires_in(Duration::from_secs(60))
         .build()
         .unwrap();
-    let after = Utc::now().timestamp_millis();
+    let after = Timestamp::now().as_millisecond();
     let expires: i64 = url
         .as_str()
         .split("Expires=")
@@ -340,7 +340,7 @@ async fn file_upload_helper_keeps_body_and_options() {
     let path = std::env::temp_dir().join(format!(
         "fds-helper-{}-{}.bin",
         std::process::id(),
-        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        Timestamp::now().as_nanosecond()
     ));
     tokio::fs::write(&path, b"file content").await.unwrap();
     let mut server = mockito::Server::new_async().await;
