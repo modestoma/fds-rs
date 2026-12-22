@@ -442,10 +442,18 @@ impl Client {
             result = rb.send() => result.map_err(SendFailure::Transport)?,
             () = clock.stalled(idle) => return Err(SendFailure::IdleTimeout),
         };
-        // A response may arrive before the whole body was sent.
-        if let Some(guard) = source_guard {
-            guard.disarm();
-        }
+        // A response may arrive before the whole body was sent. After a success
+        // the transport still sends the rest. Any other status ends the upload:
+        // the source is released with the response body, not before, since that
+        // may break the connection the error details are read from.
+        let source_guard = if resp.status().is_success() {
+            if let Some(guard) = source_guard {
+                guard.disarm();
+            }
+            None
+        } else {
+            source_guard
+        };
 
         // Rebuild the response around an idle-timed body, retaining the
         // headers, status and transport extensions. The request URL (which
@@ -453,7 +461,7 @@ impl Client {
         // returned type exposes a response URL.
         let raw: http::Response<reqwest::Body> = resp.into();
         let (parts, body) = raw.into_parts();
-        let body = reqwest::Body::wrap(crate::idle::IdleBody::new(body, idle));
+        let body = reqwest::Body::wrap(crate::idle::IdleBody::new(body, idle, source_guard));
         let resp = reqwest::Response::from(http::Response::from_parts(parts, body));
 
         // Status/retry decisions belong to the operation-aware caller.

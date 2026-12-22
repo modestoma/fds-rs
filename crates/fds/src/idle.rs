@@ -6,8 +6,8 @@
 //!
 //! - wraps every request body in [`TrackedBody`], which records the time of the
 //!   last chunk handed to the transport in a shared [`ProgressClock`];
-//! - releases that body's source once the attempt is abandoned
-//!   ([`SourceGuard`]);
+//! - releases that body's source once the attempt is abandoned or the server
+//!   rejected it ([`SourceGuard`]);
 //! - races each send against [`ProgressClock::stalled`], which completes once
 //!   neither upload progress nor response headers occurred for the idle period
 //!   (for bodyless requests this is a deadline from the start of the attempt);
@@ -160,15 +160,22 @@ pub(crate) struct IdleBody {
     idle: Duration,
     sleep: Pin<Box<Sleep>>,
     armed: bool,
+    /// Of an upload the server answered with an error; released with this body.
+    _source_guard: Option<SourceGuard>,
 }
 
 impl IdleBody {
-    pub(crate) fn new(inner: reqwest::Body, idle: Duration) -> Self {
+    pub(crate) fn new(
+        inner: reqwest::Body,
+        idle: Duration,
+        source_guard: Option<SourceGuard>,
+    ) -> Self {
         Self {
             inner,
             idle,
             sleep: Box::pin(tokio::time::sleep(idle)),
             armed: false,
+            _source_guard: source_guard,
         }
     }
 }
