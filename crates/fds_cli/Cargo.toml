@@ -23,7 +23,7 @@ cslb = ["fds/cslb"]
 fds = { workspace = true, features = ["manager"] }
 anyhow = "1"
 clap = { version = "4", features = ["derive", "env"] }
-chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
+jiff = { version = "1", default-features = false, features = ["std"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "io-util", "io-std", "signal", "time"] }
 tokio-util = { version = "0.7", features = ["io"] }
 futures-util = "0.3"

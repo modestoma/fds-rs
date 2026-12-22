@@ -1,11 +1,11 @@
 //! CLI-owned JSON views. SDK response types need not expose serialization contracts.
-use chrono::{DateTime, Utc};
 use fds::{bucket::*, oauth::*, object::*, *};
+use jiff::Timestamp;
 use serde_json::{json, Value};
 
 /// The CLI's time format: Unix epoch milliseconds, `0` when absent.
-fn millis(time: Option<DateTime<Utc>>) -> i64 {
-    time.map_or(0, |time| time.timestamp_millis())
+fn millis(time: Option<Timestamp>) -> i64 {
+    time.map_or(0, Timestamp::as_millisecond)
 }
 pub fn bucket(v: &BucketInfo) -> Value {
     json!({"name":v.bucket_name, "allowOutsideAccess":v.allow_outside_access,
@@ -17,7 +17,7 @@ pub fn buckets(v: &BucketList) -> Value {
 }
 pub fn app_buckets(v: &AppBucketList) -> Value {
     json!({"owner":v.owner, "buckets":v.buckets.iter().map(|b| json!({
-        "name":b.bucket_name,"orgId":b.org_id,"creationTime":b.creation_time.timestamp_millis(),
+        "name":b.bucket_name,"orgId":b.org_id,"creationTime":b.creation_time.as_millisecond(),
         "usedSpace":b.used_space,"numObjects":b.object_count
     })).collect::<Vec<_>>()})
 }
@@ -37,7 +37,7 @@ pub fn listing(v: &ObjectListing) -> Value {
         "truncated":v.truncated,"nextMarker":v.next_marker,"delimiter":v.delimiter,
         "commonPrefixes":v.common_prefixes,"objects":v.objects.iter().map(|o| json!({
             "name":o.object_name,"etag":o.etag,"owner":o.owner,"size":o.size,
-            "lastModified":o.last_modified,"uploadTime":millis(o.upload_time)
+            "lastModified":o.last_modified.map(crate::time::rfc3339),"uploadTime":millis(o.upload_time)
         })).collect::<Vec<_>>()})
 }
 pub fn deleted(v: &DeleteObjectsOutput) -> Value {

@@ -10,7 +10,7 @@
 
 use std::collections::BTreeMap;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use reqwest::header::{HeaderMap, HeaderName, ETAG};
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -25,6 +25,7 @@ use crate::constant::{
 };
 use crate::error::{Error, Result};
 use crate::object::StorageClass;
+use crate::time::parse_http_date;
 
 /// The protocol headers a response-header read keeps in
 /// [`ObjectMetadata::entries`], besides every `x-xiaomi-meta-*` header (all
@@ -71,14 +72,6 @@ pub(crate) fn parse_decimal(value: &str) -> Option<u64> {
         return None;
     }
     value.parse().ok()
-}
-
-/// An HTTP date in the IMF-fixdate form (`Sun, 06 Nov 1994 08:49:37 GMT`);
-/// the obsolete RFC 850 and asctime forms are `None`.
-pub(crate) fn parse_http_date(value: &str) -> Option<DateTime<Utc>> {
-    DateTime::parse_from_rfc2822(value)
-        .ok()
-        .map(|date| date.with_timezone(&Utc))
 }
 
 /// User-defined object metadata: the `x-xiaomi-meta-*` entries, keyed
@@ -240,7 +233,7 @@ pub struct ObjectAttributes {
     pub content_md5: Option<String>,
     /// Parsed as an HTTP date in the IMF-fixdate form
     /// (`Sun, 06 Nov 1994 08:49:37 GMT`); other forms read as `None`.
-    pub last_modified: Option<DateTime<Utc>>,
+    pub last_modified: Option<Timestamp>,
     /// Verbatim, including any quotes.
     pub etag: Option<String>,
     pub storage_class: Option<StorageClass>,
@@ -623,7 +616,7 @@ mod tests {
         assert_eq!(a.content_encoding.as_deref(), Some("gzip"));
         assert_eq!(a.cache_control.as_deref(), Some("no-cache"));
         assert_eq!(a.content_md5.as_deref(), Some("abc"));
-        assert_eq!(a.last_modified, DateTime::from_timestamp(784111777, 0));
+        assert_eq!(a.last_modified, Timestamp::from_second(784_111_777).ok());
         assert_eq!(a.etag.as_deref(), Some("\"tag\""));
         assert_eq!(a.storage_class.as_ref().unwrap().as_str(), "STANDARD_IA");
         assert_eq!(a.server_side_encryption.as_deref(), Some("AES256"));

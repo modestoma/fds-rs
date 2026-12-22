@@ -113,7 +113,7 @@ fds_cli object put demo-bucket demo/file.txt.gz --file ./file.txt.gz --content-e
 fds_cli object put demo-bucket demo/file.bin --file ./file.bin --content-disposition 'attachment; filename="file.bin"' # 设置下载文件名
 fds_cli object put demo-bucket demo/file.bin --file ./file.bin --expect 100-continue # 设置 Expect 请求头
 fds_cli object put demo-bucket demo/hello.txt --text 'hello fds' --meta x-xiaomi-meta-author=alice --meta x-xiaomi-meta-purpose=verify # 设置自定义元数据
-fds_cli object put demo-bucket demo/hello.txt --text 'hello fds' --expires 2030-01-01T00:00:00Z # 指定上传响应签名到期时间，不是对象 TTL
+fds_cli object put demo-bucket demo/hello.txt --text 'hello fds' --expires 2030-01-01T00:00:00Z # 指定上传响应签名到期时间（RFC 3339，最晚 9999-12-30T22:00:00Z），不是对象 TTL
 fds_cli --md5 object put demo-bucket demo/md5.txt --text 'hello fds' # SDK 自动计算内存 body 的 MD5
 fds_cli --md5 object put demo-bucket demo/file.bin --file ./file.bin --content-md5 YOUR_FILE_MD5_HEX # 流式文件使用预计算的十六进制 MD5
 fds_cli --md5 object put demo-bucket demo/stdin.txt --stdin --length 9 --content-md5 YOUR_FILE_MD5_HEX < ./hello.txt # stdin 使用预计算 MD5

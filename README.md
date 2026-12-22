@@ -46,12 +46,12 @@ fds-rs = "0.1.2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "io-util", "time"] }
 bytes = "1"
 futures-util = "0.3"
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+jiff = { version = "1", default-features = false, features = ["std"] }
 ```
 
 也可以执行 `cargo add fds-rs`。
 
-按用到的类型添加依赖：字节流示例需要 `bytes`/`futures-util`，UTC 过期时间需要 `chrono`。组合示例文件另列依赖。SDK 的传递依赖不能代替应用自己的直接依赖声明。
+按用到的类型添加依赖：字节流示例需要 `bytes`/`futures-util`，时间点（过期时间等）需要 `jiff`。组合示例文件另列依赖。SDK 的传递依赖不能代替应用自己的直接依赖声明。
 
 | feature | 默认开启 | 功能与选择 |
 | --- | --- | --- |
@@ -146,7 +146,7 @@ fn configured_client(endpoint: &str, id: &str, secret: &str) -> fds::Result<Clie
 - `send()` 消耗 builder 并返回 future。名字、头部、超时、分片编号等本地校验都在 `send()` 中、发送之前完成，失败时返回 `ErrorKind::InvalidInput`，`dispatch()` 为 `Dispatch::NotSent`。builder 标注了 `#[must_use]`，不 await 就不会发出任何请求。上传 body 由 builder 拥有，发送后不能复用；需要重发时重新构造 body。
 - 发请求的 builder 都有 `.timeout(Duration)`，为该请求设置总期限并覆盖 Client 的 `request_timeout`；幂等写的 builder 另有 `.retry(RetryMode)`（见[重试和整体期限](#重试和整体期限)）。
 - 不发请求的操作以 `build()` 结束（`presign_object`），没有可选项的操作是普通方法（`absolute_object_url`）。托管传输发送多个请求，没有单请求 `.timeout`：`upload_file(..).start()` 返回可查看进度的 `MultipartUpload` 会话，`download_file(..).send()` 执行一次下载。
-- 返回值都是类型化模型：时间为 `DateTime<Utc>`，大小为 `u64`，可能缺失的字段为 `Option`，预签名和普通 URL 返回 `url::Url`。
+- 返回值都是类型化模型：时间为 `jiff::Timestamp`（UTC 时间点，最晚到 9999-12-30T22:00:00Z），大小为 `u64`，可能缺失的字段为 `Option`，预签名和普通 URL 返回 `url::Url`。
 
 单次请求成功后，后续步骤失败不会回滚已经发生的上传、复制、授权或删除。业务流程需要自行保留进度和处理部分完成状态。
 
@@ -178,7 +178,7 @@ async fn bucket_operations(client: &Client, bucket: &str) -> fds::Result<()> {
 
 `storage_class`、`org_id` 和 `acl` 都是可选的链式方法，不调用即不发送，依服务默认；`org_id("")` 同样不发送。创建时的 canned ACL 见 ACL 章节。不要用“先 HEAD 不存在再创建”推导原子创建：检查和创建之间仍有竞争。
 
-`bucket_exists` 只将 200/404 转成 true/false；403、网络错误等继续返回错误。`BucketInfo` 提供 `bucket_name`、`creation_time`（`Option<DateTime<Utc>>`，由毫秒时间戳转换）、`object_count`、`used_space`（均为 `u64`）、`storage_class`、`allow_outside_access`、`enable_sse`；服务端缺省或返回 null 的字段为 `None`、0、`false` 或空串，负数或非法时间戳返回 `ErrorKind::ProtocolViolation`。`BucketList` 包含 `owner` 和 `buckets`（元素为 `BucketInfo`）。
+`bucket_exists` 只将 200/404 转成 true/false；403、网络错误等继续返回错误。`BucketInfo` 提供 `bucket_name`、`creation_time`（`Option<Timestamp>`，由毫秒时间戳转换）、`object_count`、`used_space`（均为 `u64`）、`storage_class`、`allow_outside_access`、`enable_sse`；服务端缺省或返回 null 的字段为 `None`、0、`false` 或空串，负数或非法时间戳返回 `ErrorKind::ProtocolViolation`。`BucketList` 包含 `owner` 和 `buckets`（元素为 `BucketInfo`）。
 
 `StorageClass` 是保留服务端原始字符串的包装，使用 `new()`/`as_str()`（也实现 `Display`）；常量有 `STANDARD`、`STANDARD_IA`、`ARCHIVE`，后者的实际字符串为 `Archive`。服务端返回的大小写不稳定（如 `STANDARD` 与 `Standard`），判断类别用不区分 ASCII 大小写的 `is_standard()`、`is_standard_ia()`、`is_archive()`；`==` 比较的是原始字符串。类型存在不保证目标地区支持该存储类别。
 
@@ -215,7 +215,7 @@ async fn upload_text(client: &Client, bucket: &str, key: &str) -> fds::Result<()
         .cache_control("private, max-age=60")
         .content_disposition("attachment; filename=report.txt")
         .user_metadata(metadata)
-        .expires(chrono::Utc::now() + chrono::Duration::minutes(10))
+        .expires(jiff::Timestamp::now() + std::time::Duration::from_secs(600))
         .send()
         .await?;
     println!("写入对象：{}", output.object_name);
@@ -223,7 +223,7 @@ async fn upload_text(client: &Client, bucket: &str, key: &str) -> fds::Result<()
 }
 ```
 
-PUT 是创建或覆盖同名对象，不提供“不存在才写”的条件写入口。body 支持 `Vec<u8>`、`Bytes`、`UploadBody`；`Vec` 移入 Bytes，不复制整个 buffer。结果 `PutObjectOutput` 包含 `bucket_name`、`object_name`、`previous_version_id`（`Option<String>`，服务端未返回时为 `None`）、`access_key_id`、`signature`、`expires`（`Option<DateTime<Utc>>`，下载签名的过期时间，不是对象 TTL）、`outside_access`；不要把整个结果直接写入日志，因为它含签名信息。
+PUT 是创建或覆盖同名对象，不提供“不存在才写”的条件写入口。body 支持 `Vec<u8>`、`Bytes`、`UploadBody`；`Vec` 移入 Bytes，不复制整个 buffer。结果 `PutObjectOutput` 包含 `bucket_name`、`object_name`、`previous_version_id`（`Option<String>`，服务端未返回时为 `None`）、`access_key_id`、`signature`、`expires`（`Option<Timestamp>`，下载签名的过期时间，不是对象 TTL）、`outside_access`；不要把整个结果直接写入日志，因为它含签名信息。
 
 | 选项 | 含义 |
 | --- | --- |
@@ -343,7 +343,7 @@ async fn decode_lines(client: &Client, bucket: &str, key: &str) -> fds::Result<u
 
 `copy_to` 不 flush、不 shutdown，也不回滚 writer；示例的 `File::create` 会截断已有文件，错误时可能留下部分内容。需要失败保留旧目标、原子替换、续传时使用后文的 `download_file`。
 
-`GetObjectOutput` 的 `status()` 返回 `http::StatusCode`，`is_partial()` 判断是否为 206。类型化的头部访问方法有 `content_length()`、`content_type()`、`etag()`（原样，含引号）、`last_modified()`（`DateTime<Utc>`）和 `content_range()`（`ContentRange`，提供 `start()`、`end()`（含）与 `complete_length()`）；头部缺失或无法解析时返回 `None`，不会让下载失败，原始值仍可通过 `headers()` 读取。`metadata()` 返回从同一组响应头解析的 `ObjectMetadata`。`headers()` 返回 `ResponseHeaders` 只读视图（`get`、`get_all`、`iter`），用于诊断和 SDK 未建模的头。
+`GetObjectOutput` 的 `status()` 返回 `http::StatusCode`，`is_partial()` 判断是否为 206。类型化的头部访问方法有 `content_length()`、`content_type()`、`etag()`（原样，含引号）、`last_modified()`（`Timestamp`）和 `content_range()`（`ContentRange`，提供 `start()`、`end()`（含）与 `complete_length()`）；头部缺失或无法解析时返回 `None`，不会让下载失败，原始值仍可通过 `headers()` 读取。`metadata()` 返回从同一组响应头解析的 `ObjectMetadata`。`headers()` 返回 `ResponseHeaders` 只读视图（`get`、`get_all`、`iter`），用于诊断和 SDK 未建模的头。
 
 除 `chunk()`、`bytes()`、`copy_to()` 外，`into_stream()` 把剩余响应体转成 `Stream<Item = fds::Result<Bytes>>`，`into_async_read()` 转成 `AsyncRead`（失败时返回 `std::io::Error`：超时为 `TimedOut`，其余为 `Other`，`into_inner()` 后可 downcast 回 `fds::Error`）。两者都是 `Send + Unpin + 'static`，读取同样受 read timeout 和总期限约束。公开 API 不暴露 reqwest 类型。
 
@@ -392,7 +392,7 @@ async fn read_first_kib(client: &Client, bucket: &str, key: &str) -> fds::Result
 | --- | --- | --- |
 | `head_object(bucket, key).send()` | `Result<Option<ObjectMetadata>>` | 真正 HEAD；404 → None，200 → 元数据；`object_exists` 是同一请求的 bool 形式 |
 | `get_object_metadata(bucket, key).send()` | `Result<ObjectMetadata>` | GET `?metadata`，从响应头提取元数据；404 是错误 |
-| `get_object_basic_info(bucket, key).send()` | `Result<ObjectBasicInfo>` | GET `?basicInfo`，JSON 包含 size（`u64`）、upload_time（`Option<DateTime<Utc>>`）、storage_class、metadata 等 |
+| `get_object_basic_info(bucket, key).send()` | `Result<ObjectBasicInfo>` | GET `?basicInfo`，JSON 包含 size（`u64`）、upload_time（`Option<Timestamp>`）、storage_class、metadata 等 |
 
 ```rust,no_run
 use fds::{Client, Error, ErrorKind};
@@ -427,7 +427,7 @@ async fn inspect_and_set_metadata(client: &Client, bucket: &str, key: &str) -> f
 | --- | --- |
 | `content_type`、`content_encoding`、`cache_control`、`content_md5`、`etag` | 同名头，原样字符串 |
 | `content_length: Option<u64>` | `content-length`：HEAD 为对象大小，GET 为本次响应体长度 |
-| `last_modified: Option<DateTime<Utc>>` | `last-modified`（IMF-fixdate） |
+| `last_modified: Option<Timestamp>` | `last-modified`（IMF-fixdate） |
 | `storage_class: Option<StorageClass>` | `x-xiaomi-meta-storage-class` |
 | `server_side_encryption` | `x-xiaomi-meta-server-side-encryption` |
 | `crc64ecma` | `x-xiaomi-meta-hash-crc64ecma` |
@@ -697,7 +697,7 @@ async fn finish(session: &MultipartUploadSession, mut receipts: Vec<UploadPartOu
 {
     receipts.sort_by_key(|part| part.part_number);
     session.complete(receipts)
-        .expires(chrono::Utc::now() + chrono::Duration::minutes(10))
+        .expires(jiff::Timestamp::now() + std::time::Duration::from_secs(600))
         .send().await
 }
 
@@ -845,7 +845,7 @@ fn public_link(client: &Client, bucket: &str, key: &str) -> fds::Result<Url> {
 }
 ```
 
-预签名仅支持静态 access key Client（`credentials` 或 `StaticCredentials`），OAuth Client 或自定义 provider 返回 `ConfigInvalid`。生成操作不联网、不验证对象存在或凭据是否有效。`expires_in` 的有效期从调用 `build()` 时计算，不是实际交付 URL 时，至少 1 ms；绝对时间用 `.expires_at(DateTime<Utc>)`。两者必须设置其一，method 默认 GET。
+预签名仅支持静态 access key Client（`credentials` 或 `StaticCredentials`），OAuth Client 或自定义 provider 返回 `ConfigInvalid`。生成操作不联网、不验证对象存在或凭据是否有效。`expires_in` 的有效期从调用 `build()` 时计算，不是实际交付 URL 时，至少 1 ms；绝对时间用 `.expires_at(Timestamp)`。两者必须设置其一，method 默认 GET。
 
 接收方必须使用签名时的 HTTP method 与参与签名的头；例如上传示例使用相同 Content-Type。参与签名的头由 `.content_type(...)`、`.content_md5(...)` 和 `.user_metadata(...)` 设置。SDK 返回 `url::Url`，其 `as_str()` / `Display` 就是签名时的完整字符串；原样使用，不要再用 `Url` 的 setter 修改 query 或重复编码 Signature。`absolute_object_url` 同样返回 `Url`。该协议 Expires 是毫秒时间戳，HEAD 预签名还附带 metadata 子资源。URL 包含临时访问凭证，应经受控渠道交付，不放公开日志。
 
@@ -982,7 +982,7 @@ async fn oauth_read(exchange_origin: &str, object_origin: &str, app_id: &str,
 
 provider 为 XiaoMi、QQ、Sina、RenRen。app ID、OAuth app ID、provider token 和 provider 是 `exchange_storage_token` 的必填参数；XiaoMi 还需在 `.send()` 前链式追加 `.xiaomi_mac(open_id, mac_key, algorithm)`，三者非空；algorithm 原样交给服务，不在本地计算 MAC。Weixin 尚无可调用枚举。provider token 由应用通过相应授权流程获取，SDK 不提供用户登录流程。
 
-`StorageAccessToken` 提供 `app_id()`、`expires_at()`、`is_expired()` 和敏感访问器 `token()`；过期时间是 UTC 绝对时间，接口不提供任意字符串手动构造 token 的公开入口。交换始终只尝试一次。token 绑定 appId，`list_app_buckets` 自动使用该 appId，返回 `AppBucketList { owner, buckets }`；`AppBucket` 含 `bucket_name`、`org_id`、`creation_time`（`DateTime<Utc>`）、`used_space`、`object_count`（`u64`），每个字段都必须出现。
+`StorageAccessToken` 提供 `app_id()`、`expires_at()`、`is_expired()` 和敏感访问器 `token()`；过期时间是 UTC 绝对时间，接口不提供任意字符串手动构造 token 的公开入口。交换始终只尝试一次。token 绑定 appId，`list_app_buckets` 自动使用该 appId，返回 `AppBucketList { owner, buckets }`；`AppBucket` 含 `bucket_name`、`org_id`、`creation_time`（`Timestamp`）、`used_space`、`object_count`（`u64`），每个字段都必须出现。
 
 OAuth Client 普通对象 API 共用 token 认证；`credentials`、`storage_token` 与 `credentials_provider` 最后一个 setter 生效。`storage_token` 设置的 token 在构建及每次发送前检查过期，不会自动续期；需要自动续期时改用下面的 `StorageTokenProvider`。
 

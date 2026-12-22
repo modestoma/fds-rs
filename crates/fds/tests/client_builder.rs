@@ -194,7 +194,7 @@ async fn explicit_cdn_and_md5_keep_wire_behavior() {
     let presign = |client: &Client| {
         client
             .presign_object("b", "a/b +")
-            .expires_at(chrono::Utc::now())
+            .expires_at(jiff::Timestamp::now())
             .cdn()
             .build()
     };

@@ -3,12 +3,11 @@
 //! field default); strict models reject both for required fields. Unknown keys
 //! are always ignored.
 //!
-//! Typed fields: millisecond timestamps become `DateTime<Utc>`, sizes and
+//! Typed fields: millisecond timestamps become `jiff::Timestamp`, sizes and
 //! counts unsigned integers; a negative size, a negative or unrepresentable
 //! timestamp or a value of the wrong JSON type is rejected, and a response
 //! decoder reports that as `ErrorKind::ProtocolViolation`.
 
-use chrono::{DateTime, Utc};
 use fds::acl::{AccessControlList, Grant, GrantKey, Owner};
 use fds::bucket::{
     AccessLog, BucketInfo, BucketList, LifecycleBaseItem, LifecycleConfig, LifecycleRule,
@@ -21,6 +20,7 @@ use fds::object::{
     ObjectSummary, PutObjectOutput, UserMetadata,
 };
 use fds::{Client, ErrorKind};
+use jiff::Timestamp;
 use serde::de::DeserializeOwned;
 use serde_json::{json, Map, Value};
 use std::fmt::Debug;
@@ -215,7 +215,7 @@ fn object_metadata_entry_list_splits_attributes_and_user_metadata() {
     let a = &parsed.attributes;
     assert_eq!(a.content_type.as_deref(), Some("text/plain"));
     assert_eq!(a.content_length, Some(12));
-    assert_eq!(a.last_modified, DateTime::from_timestamp(784_111_777, 0));
+    assert_eq!(a.last_modified, Timestamp::from_second(784_111_777).ok());
     // An invalid number reads as `None`; the entry keeps it.
     assert_eq!(a.meta_content_length, None);
     assert!(a.storage_class.as_ref().unwrap().is_standard());
@@ -294,12 +294,12 @@ fn oauth_models_are_strict() {
     );
 }
 
-fn at(millis: i64) -> DateTime<Utc> {
-    DateTime::from_timestamp_millis(millis).unwrap()
+fn at(millis: i64) -> Timestamp {
+    Timestamp::from_millisecond(millis).unwrap()
 }
 
-/// 9999-12-31T23:59:59.999Z.
-const LATE: i64 = 253_402_300_799_999;
+/// 9999-12-30T22:00:00.999Z, the last millisecond of `Timestamp`.
+const LATE: i64 = 253_402_207_200_999;
 
 #[test]
 fn typed_fields_convert() {
@@ -320,8 +320,8 @@ fn typed_fields_convert() {
         assert_eq!(app.creation_time, at(millis), "{millis}");
     }
     assert_eq!(
-        at(1_700_000_000_123).to_rfc3339(),
-        "2023-11-14T22:13:20.123+00:00"
+        at(1_700_000_000_123).to_string(),
+        "2023-11-14T22:13:20.123Z"
     );
     // Sizes and counts: the full unsigned range, beyond i64::MAX.
     for size in [0, 1, i64::MAX as u64 + 1, u64::MAX] {
@@ -393,7 +393,8 @@ fn bad_times() -> Vec<Value> {
     vec![
         json!(-1),
         json!(i64::MIN),
-        // Beyond the representable range of DateTime<Utc>.
+        // Beyond the representable range of Timestamp.
+        json!(LATE + 1),
         json!(9_000_000_000_000_000_i64),
         json!(i64::MAX),
         json!(u64::MAX),

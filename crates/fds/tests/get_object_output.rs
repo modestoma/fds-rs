@@ -1,11 +1,11 @@
 //! `GetObjectOutput`: typed header accessors, `into_stream` and
 //! `into_async_read`.
 
-use chrono::{DateTime, Utc};
 use fds::object::{ByteRange, ContentRange, GetObjectOutput};
 use fds::{Client, Dispatch, ErrorKind};
 use futures_util::{Stream, TryStreamExt};
 use http::StatusCode;
+use jiff::Timestamp;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
@@ -101,7 +101,7 @@ async fn typed_accessors_read_partial_response_headers() {
     assert_eq!(output.etag(), Some("\"v1\""));
     assert_eq!(
         output.last_modified(),
-        Some("1994-11-06T08:49:37Z".parse::<DateTime<Utc>>().unwrap())
+        Some("1994-11-06T08:49:37Z".parse::<Timestamp>().unwrap())
     );
     let range = output.content_range().unwrap();
     assert_eq!(

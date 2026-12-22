@@ -205,7 +205,7 @@ pub async fn smoke(
     match client
         .presign_object(bucket, hello.clone())
         .method(Method::GET)
-        .expires_at(chrono::Utc::now() + chrono::Duration::hours(1))
+        .expires_at(jiff::Timestamp::now() + std::time::Duration::from_secs(3600))
         .build()
     {
         Ok(u) => rep.assert(

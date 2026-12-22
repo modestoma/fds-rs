@@ -1,5 +1,6 @@
 use crate::Client;
 use http::Method;
+use jiff::Timestamp;
 use std::time::Duration;
 
 use super::*;
@@ -19,7 +20,7 @@ fn basic_info_entry_list_metadata() {
     let json = r#"{"size":10,"uploadTime":1,"storageClass":"Standard","metadataBean":{"rawMeta":{"entry":[{"key":"content-type","value":"image/png"}]}}}"#;
     let info: ObjectBasicInfo = serde_json::from_str(json).unwrap();
     assert_eq!(info.size, 10);
-    assert_eq!(info.upload_time, chrono::DateTime::from_timestamp_millis(1));
+    assert_eq!(info.upload_time, Timestamp::from_millisecond(1).ok());
     let class = info.storage_class.as_ref().unwrap();
     assert_eq!(class.as_str(), "Standard");
     assert!(class.is_standard());
@@ -47,7 +48,7 @@ fn object_listing_tolerates_null_fields() {
 
 #[test]
 fn presigned_get_url_shape() {
-    let ts = chrono::DateTime::from_timestamp_millis(1_752_400_000_000).unwrap();
+    let ts = Timestamp::from_millisecond(1_752_400_000_000).unwrap();
     let url = client()
         .presign_object("b", "o")
         .expires_at(ts)
@@ -64,7 +65,7 @@ fn presigned_get_url_shape() {
 
 #[test]
 fn presigned_head_url_has_metadata_subresource() {
-    let ts = chrono::DateTime::from_timestamp_millis(1_752_400_000_000).unwrap();
+    let ts = Timestamp::from_millisecond(1_752_400_000_000).unwrap();
     let url = client()
         .presign_object("b", "o")
         .method(Method::HEAD)

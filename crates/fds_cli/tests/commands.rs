@@ -546,7 +546,7 @@ async fn discovery_needs_no_keys_and_oauth_exchange_authenticates_app_listing() 
     let files = Files::new();
     let input=files.write("oauth.json",json!({"app_id":"app","oauth_app_id":"provider-app","access_token":"provider-secret","provider":"QQ"}).to_string());
     let exchange=server.mock("GET","/").match_query(Matcher::UrlEncoded("storageAccessToken".into(),"".into())).match_header("authorization","OAuth")
-        .with_body(json!({"token":"storage-secret","expireTime":(chrono::Utc::now()+chrono::Duration::hours(1)).timestamp_millis()}).to_string()).create_async().await;
+        .with_body(json!({"token":"storage-secret","expireTime":(jiff::Timestamp::now()+Duration::from_secs(3600)).as_millisecond()}).to_string()).create_async().await;
     let list = server
         .mock("GET", "/")
         .match_query(Matcher::UrlEncoded("appId".into(), "app".into()))
@@ -599,7 +599,7 @@ fn issuing_exchange(
         .with_body_from_request(move |_| {
             let mut issued = issued.lock().unwrap();
             let token = format!("storage-secret-{}", issued.len());
-            let expires = chrono::Utc::now().timestamp_millis() + lifetime_ms;
+            let expires = jiff::Timestamp::now().as_millisecond() + lifetime_ms;
             issued.push((token.clone(), expires));
             json!({"token": token, "expireTime": expires})
                 .to_string()
@@ -623,7 +623,7 @@ async fn slow_listing(
             let token = query_value(request, "storageAccessToken").unwrap_or_default();
             seen.lock()
                 .unwrap()
-                .push((token.to_owned(), chrono::Utc::now().timestamp_millis()));
+                .push((token.to_owned(), jiff::Timestamp::now().as_millisecond()));
             std::thread::sleep(Duration::from_millis(250));
             let page: usize = query_value(request, "marker")
                 .and_then(|marker| marker.parse().ok())
@@ -863,7 +863,7 @@ async fn read_retries_and_presign_metadata_reach_the_sdk() {
     let expected = client
         .presign_object("b", "k")
         .method(http::Method::PUT)
-        .expires_at(chrono::DateTime::from_timestamp_millis(expiration).unwrap())
+        .expires_at(jiff::Timestamp::from_millisecond(expiration).unwrap())
         .content_type("text/plain")
         .build()
         .unwrap();

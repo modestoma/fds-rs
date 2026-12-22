@@ -4,6 +4,7 @@ mod config;
 mod object;
 mod service;
 mod smoke;
+mod time;
 mod transfer;
 mod util;
 

@@ -102,8 +102,8 @@ pub enum MultipartCmd {
         #[command(flatten)]
         metadata: MetadataArgs,
         /// Response-signature expiration (RFC3339), not object TTL
-        #[arg(long)]
-        expires: Option<chrono::DateTime<chrono::Utc>>,
+        #[arg(long, value_parser = crate::time::parse)]
+        expires: Option<jiff::Timestamp>,
     },
     /// Abort the explicitly identified session once
     Abort {

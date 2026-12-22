@@ -41,7 +41,7 @@
 //! ```
 use crate::oauth::{ExchangeStorageToken, StorageAccessToken};
 use crate::{ClientConfiguration, Error, ErrorKind, Result};
-use chrono::{DateTime, Utc};
+use jiff::{SignedDuration, Timestamp};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -278,19 +278,17 @@ struct State {
 struct Cached {
     token: StorageAccessToken,
     /// When this provider exchanged it; `None` for a seeded token.
-    obtained_at: Option<DateTime<Utc>>,
+    obtained_at: Option<Timestamp>,
 }
 
 impl Cached {
-    fn due(&self, margin: Duration, now: DateTime<Utc>) -> bool {
+    fn due(&self, margin: Duration, now: Timestamp) -> bool {
         let expires_at = self.token.expires_at();
-        let mut margin = chrono::Duration::from_std(margin).unwrap_or(chrono::Duration::MAX);
+        let mut margin = SignedDuration::try_from(margin).unwrap_or(SignedDuration::MAX);
         if let Some(obtained_at) = self.obtained_at {
-            margin = margin.min((expires_at - obtained_at) / 2);
+            margin = margin.min(expires_at.duration_since(obtained_at) / 2);
         }
-        expires_at
-            .checked_sub_signed(margin)
-            .is_none_or(|refresh_at| now >= refresh_at)
+        expires_at.duration_since(now) <= margin
     }
 }
 
@@ -340,7 +338,7 @@ impl StorageTokenProvider {
         let observed = {
             let state = self.lock_state();
             match &state.token {
-                Some(cached) if !cached.due(self.refresh_margin, Utc::now()) => {
+                Some(cached) if !cached.due(self.refresh_margin, Timestamp::now()) => {
                     return Ok(cached.token.clone());
                 }
                 _ => state.generation,
@@ -367,7 +365,7 @@ impl StorageTokenProvider {
                 state.failure = None;
                 state.token = Some(Cached {
                     token: token.clone(),
-                    obtained_at: Some(Utc::now()),
+                    obtained_at: Some(Timestamp::now()),
                 });
                 Ok(token)
             }

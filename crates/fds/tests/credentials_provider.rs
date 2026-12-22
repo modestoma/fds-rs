@@ -1,15 +1,19 @@
 //! Credentials providers: per-attempt credentials, storage-token refresh,
 //! single flight, exchange failures, presigning and redaction.
-use chrono::{Duration, Utc};
 use fds::credentials::{
     Credentials, CredentialsFuture, CredentialsProvider, StaticCredentials, StorageTokenProvider,
 };
 use fds::oauth::{ExchangeStorageToken, FdsServiceClient, OAuthProvider, StorageAccessToken};
 use fds::{Client, Dispatch, ErrorKind, RetryPolicy};
+use jiff::Timestamp;
 use mockito::{Matcher, Mock, Server, ServerGuard};
 use std::error::Error as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
+
+/// Seconds in a day.
+const DAY: u64 = 86_400;
 
 fn exchange(server: &ServerGuard) -> ExchangeStorageToken {
     FdsServiceClient::new(server.url())
@@ -18,7 +22,7 @@ fn exchange(server: &ServerGuard) -> ExchangeStorageToken {
 }
 
 fn token_body(token: &str, lifetime: Duration) -> String {
-    serde_json::json!({"token": token, "expireTime": (Utc::now() + lifetime).timestamp_millis()})
+    serde_json::json!({"token": token, "expireTime": (Timestamp::now() + lifetime).as_millisecond()})
         .to_string()
 }
 
@@ -76,9 +80,9 @@ async fn get(client: &Client) -> fds::Result<bytes::Bytes> {
 #[tokio::test]
 async fn token_close_to_expiry_is_exchanged_before_the_next_request() {
     let mut server = Server::new_async().await;
-    let old = exchanged(&mut server, "old-token", Duration::minutes(2)).await;
+    let old = exchanged(&mut server, "old-token", Duration::from_secs(2 * 60)).await;
     let refresh = exchange_mock(&mut server)
-        .with_body(token_body("new-token", Duration::days(7)))
+        .with_body(token_body("new-token", Duration::from_secs(7 * DAY)))
         .expect(1)
         .create_async()
         .await;
@@ -101,7 +105,7 @@ async fn token_close_to_expiry_is_exchanged_before_the_next_request() {
 #[tokio::test]
 async fn token_outside_the_margin_is_reused_and_margin_is_configurable() {
     let mut server = Server::new_async().await;
-    let token = exchanged(&mut server, "token", Duration::minutes(30)).await;
+    let token = exchanged(&mut server, "token", Duration::from_secs(30 * 60)).await;
     let no_exchange = exchange_mock(&mut server).expect(0).create_async().await;
     let requests = object_mock(&mut server, "token", 2).await;
     let provider = StorageTokenProvider::new(exchange(&server)).with_token(token.clone());
@@ -114,14 +118,14 @@ async fn token_outside_the_margin_is_reused_and_margin_is_configurable() {
 
     // The same token is due under a one-hour margin.
     let refresh = exchange_mock(&mut server)
-        .with_body(token_body("long-token", Duration::days(7)))
+        .with_body(token_body("long-token", Duration::from_secs(7 * DAY)))
         .expect(1)
         .create_async()
         .await;
     let refreshed = object_mock(&mut server, "long-token", 1).await;
     let provider = StorageTokenProvider::new(exchange(&server))
         .with_token(token)
-        .refresh_margin(std::time::Duration::from_secs(3600));
+        .refresh_margin(Duration::from_secs(3600));
     get(&self::client(&server, provider)).await.unwrap();
     refresh.assert_async().await;
     refreshed.assert_async().await;
@@ -135,7 +139,7 @@ async fn first_request_exchanges_and_short_tokens_refresh_at_half_lifetime() {
     let exchange_requests = exchange_mock(&mut server)
         .with_body_from_request(move |_| {
             let n = counter.fetch_add(1, Ordering::SeqCst) + 1;
-            token_body(&format!("token-{n}"), Duration::seconds(2)).into_bytes()
+            token_body(&format!("token-{n}"), Duration::from_secs(2)).into_bytes()
         })
         .expect(2)
         .create_async()
@@ -148,7 +152,7 @@ async fn first_request_exchanges_and_short_tokens_refresh_at_half_lifetime() {
     get(&client).await.unwrap();
     get(&client).await.unwrap();
     assert_eq!(count.load(Ordering::SeqCst), 1);
-    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    tokio::time::sleep(Duration::from_millis(1100)).await;
     get(&client).await.unwrap();
     exchange_requests.assert_async().await;
     first.assert_async().await;
@@ -159,12 +163,12 @@ async fn first_request_exchanges_and_short_tokens_refresh_at_half_lifetime() {
 async fn concurrent_requests_share_one_exchange() {
     const N: usize = 16;
     let mut server = Server::new_async().await;
-    let old = exchanged(&mut server, "old-token", Duration::seconds(30)).await;
-    let body = token_body("new-token", Duration::days(7));
+    let old = exchanged(&mut server, "old-token", Duration::from_secs(30)).await;
+    let body = token_body("new-token", Duration::from_secs(7 * DAY));
     let refresh = exchange_mock(&mut server)
         .with_chunked_body(move |w| {
             // Keep the exchange in flight while every request arrives.
-            std::thread::sleep(std::time::Duration::from_millis(300));
+            std::thread::sleep(Duration::from_millis(300));
             w.write_all(body.as_bytes())
         })
         .expect(1)
@@ -224,7 +228,7 @@ async fn failed_first_exchange_is_unauthenticated_and_nothing_is_sent() {
 async fn failed_refresh_of_an_expired_token_never_sends_it() {
     let mut server = Server::new_async().await;
     let first = exchange_mock(&mut server)
-        .with_body(token_body("short-token", Duration::seconds(1)))
+        .with_body(token_body("short-token", Duration::from_secs(1)))
         .expect(1)
         .create_async()
         .await;
@@ -238,13 +242,13 @@ async fn failed_refresh_of_an_expired_token_never_sends_it() {
     let failure = exchange_mock(&mut server)
         .with_status(503)
         .with_chunked_body(|w| {
-            std::thread::sleep(std::time::Duration::from_millis(300));
+            std::thread::sleep(Duration::from_millis(300));
             w.write_all(b"unavailable")
         })
         .expect(1)
         .create_async()
         .await;
-    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    tokio::time::sleep(Duration::from_millis(1100)).await;
     let tasks: Vec<_> = (0..4)
         .map(|_| {
             let client = client.clone();
@@ -288,12 +292,7 @@ fn retrying(server: &ServerGuard, provider: impl CredentialsProvider + 'static) 
         .endpoint(server.url())
         .credentials_provider(provider)
         .retry_policy(
-            RetryPolicy::new(
-                1,
-                std::time::Duration::from_millis(1),
-                std::time::Duration::from_millis(2),
-            )
-            .unwrap(),
+            RetryPolicy::new(1, Duration::from_millis(1), Duration::from_millis(2)).unwrap(),
         )
         .build()
         .unwrap()
@@ -332,8 +331,8 @@ async fn every_attempt_signs_with_the_credentials_current_at_that_attempt() {
     // A token is in the URL, which is rebuilt for the retry.
     let mut server = Server::new_async().await;
     let tokens = [
-        exchanged(&mut server, "token-1", Duration::days(1)).await,
-        exchanged(&mut server, "token-2", Duration::days(1)).await,
+        exchanged(&mut server, "token-1", Duration::from_secs(DAY)).await,
+        exchanged(&mut server, "token-2", Duration::from_secs(DAY)).await,
     ];
     let first = server
         .mock("GET", "/b/o")
@@ -355,7 +354,7 @@ async fn every_attempt_signs_with_the_credentials_current_at_that_attempt() {
 #[tokio::test]
 async fn redaction_follows_the_credentials_each_request_used() {
     let mut server = Server::new_async().await;
-    let token = exchanged(&mut server, "storage-secret", Duration::days(1)).await;
+    let token = exchanged(&mut server, "storage-secret", Duration::from_secs(DAY)).await;
     let rejected = server
         .mock("GET", "/b/o")
         .match_query(Matcher::Any)
@@ -428,7 +427,7 @@ async fn app_listing_requires_a_token_from_the_current_credentials() {
     none.assert_async().await;
     none.remove_async().await;
 
-    let token = exchanged(&mut server, "token", Duration::days(1)).await;
+    let token = exchanged(&mut server, "token", Duration::from_secs(DAY)).await;
     let listing = server
         .mock("GET", "/")
         .match_query(Matcher::UrlEncoded(
@@ -455,7 +454,7 @@ async fn presigning_needs_static_access_keys() {
     let presign = |client: &Client| {
         client
             .presign_object("b", "o")
-            .expires_at(chrono::DateTime::from_timestamp_millis(4_102_444_800_000).unwrap())
+            .expires_at(Timestamp::from_millisecond(4_102_444_800_000).unwrap())
             .build()
     };
     let shortcut = Client::builder()
@@ -469,7 +468,7 @@ async fn presigning_needs_static_access_keys() {
     );
     assert_eq!(presign(&shortcut).unwrap(), presign(&provider).unwrap());
 
-    let token = exchanged(&mut server, "token", Duration::days(1)).await;
+    let token = exchanged(&mut server, "token", Duration::from_secs(DAY)).await;
     for client in [
         client(
             &server,
@@ -497,7 +496,7 @@ async fn static_providers_validate_at_build_and_dynamic_ones_per_attempt() {
             .unwrap_err();
         assert_eq!(error.kind(), ErrorKind::ConfigInvalid);
     }
-    let token = exchanged(&mut server, "token", Duration::days(1)).await;
+    let token = exchanged(&mut server, "token", Duration::from_secs(DAY)).await;
     // A token needs HTTPS (or a loopback IP), statically or from a provider.
     let error = Client::builder()
         .endpoint("http://example.com")
@@ -530,7 +529,7 @@ async fn static_providers_validate_at_build_and_dynamic_ones_per_attempt() {
 #[tokio::test]
 async fn debug_output_never_contains_credentials() {
     let mut server = Server::new_async().await;
-    let token = exchanged(&mut server, "storage-secret", Duration::days(1)).await;
+    let token = exchanged(&mut server, "storage-secret", Duration::from_secs(DAY)).await;
     let provider = StorageTokenProvider::new(exchange(&server)).with_token(token.clone());
     let builder = Client::builder()
         .endpoint(server.url())

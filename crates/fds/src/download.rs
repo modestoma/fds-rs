@@ -3,12 +3,12 @@
 use crate::object::ObjectMetadata;
 use crate::{Error, ErrorKind, Result};
 use bytes::Bytes;
-use chrono::{DateTime, Utc};
 use futures_util::{Stream, TryStreamExt};
 use http::header::{
     HeaderMap, HeaderName, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, ETAG, LAST_MODIFIED,
 };
 use http::StatusCode;
+use jiff::Timestamp;
 use std::{fmt, num::NonZeroU64};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio_util::io::StreamReader;
@@ -250,8 +250,8 @@ impl GetObjectOutput {
     /// `Last-Modified`, parsed as an HTTP date in the IMF-fixdate form
     /// (`Sun, 06 Nov 1994 08:49:37 GMT`); the obsolete RFC 850 and asctime
     /// forms read as `None`.
-    pub fn last_modified(&self) -> Option<DateTime<Utc>> {
-        crate::metadata::parse_http_date(self.header(LAST_MODIFIED)?)
+    pub fn last_modified(&self) -> Option<Timestamp> {
+        crate::time::parse_http_date(self.header(LAST_MODIFIED)?)
     }
     /// `Content-Range` of a partial response, parsed.
     pub fn content_range(&self) -> Option<ContentRange> {

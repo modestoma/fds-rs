@@ -1,8 +1,8 @@
 use bytes::Bytes;
-use chrono::{TimeZone, Utc};
 use fds::object::UploadBody;
 use fds::Client;
 use futures_util::stream;
+use jiff::Timestamp;
 use std::{
     io,
     sync::{
@@ -38,7 +38,7 @@ async fn owned_put_and_stream_preserve_wire_headers_and_expiry() {
         .create_async()
         .await;
     let client = client(server.url(), true);
-    let expiry = Utc.timestamp_millis_opt(1700000000000).unwrap();
+    let expiry = Timestamp::from_millisecond(1_700_000_000_000).unwrap();
     let result = client
         .put_object("bucket", "a/b +", b"hello".to_vec())
         .content_type("text/plain")

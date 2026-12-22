@@ -5,7 +5,7 @@
 //! reject with `invalid type: null, expected a string`. Lenient models treat a
 //! JSON `null` exactly like a missing key: the field takes its default value.
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::de::{self, Unexpected};
 use serde::{Deserialize, Deserializer};
 
@@ -22,11 +22,11 @@ where
     Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
 }
 
-/// `Option<DateTime<Utc>>` from Unix epoch milliseconds: `null` reads as
+/// `Option<Timestamp>` from Unix epoch milliseconds: `null` reads as
 /// `None` (pair it with a container `default` for missing keys). A negative or
 /// unrepresentable timestamp, or a value that is not an integer, is an error,
 /// which a response decoder reports as a protocol violation.
-pub(crate) fn opt_millis<'de, D>(deserializer: D) -> Result<Option<DateTime<Utc>>, D::Error>
+pub(crate) fn opt_millis<'de, D>(deserializer: D) -> Result<Option<Timestamp>, D::Error>
 where
     D: Deserializer<'de>,
 {
@@ -35,22 +35,22 @@ where
         .transpose()
 }
 
-/// A required `DateTime<Utc>` from Unix epoch milliseconds; `null` is an
+/// A required `Timestamp` from Unix epoch milliseconds; `null` is an
 /// error, as are the values [`opt_millis`] rejects.
-pub(crate) fn millis<'de, D>(deserializer: D) -> Result<DateTime<Utc>, D::Error>
+pub(crate) fn millis<'de, D>(deserializer: D) -> Result<Timestamp, D::Error>
 where
     D: Deserializer<'de>,
 {
     from_millis(i64::deserialize(deserializer)?)
 }
 
-fn from_millis<E: de::Error>(millis: i64) -> Result<DateTime<Utc>, E> {
+fn from_millis<E: de::Error>(millis: i64) -> Result<Timestamp, E> {
     const EXPECTED: &str = "a non-negative Unix timestamp in milliseconds";
     if millis < 0 {
         return Err(E::invalid_value(Unexpected::Signed(millis), &EXPECTED));
     }
-    DateTime::from_timestamp_millis(millis)
-        .ok_or_else(|| E::invalid_value(Unexpected::Signed(millis), &EXPECTED))
+    Timestamp::from_millisecond(millis)
+        .map_err(|_| E::invalid_value(Unexpected::Signed(millis), &EXPECTED))
 }
 
 /// Declare a lenient response model: every field is deserialized with
@@ -72,7 +72,7 @@ fn from_millis<E: de::Error>(millis: i64) -> Result<DateTime<Utc>, E> {
 ///         #[serde(rename = "name")]
 ///         pub bucket_name: String,
 ///         pub next_marker: String,
-///         pub upload_time: Option<DateTime<Utc>> => "crate::de::opt_millis",
+///         pub upload_time: Option<Timestamp> => "crate::de::opt_millis",
 ///     }
 /// }
 /// ```

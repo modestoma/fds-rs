@@ -81,7 +81,7 @@ pub async fn run(config: &Connection, command: &ServiceCmd) -> Result<()> {
         ServiceCmd::Exchange { file } => {
             let token = read_exchange(file)?.exchange(&service).send().await?;
             super::util::print_json(
-                &serde_json::json!({"app_id": token.app_id(), "expires_at": token.expires_at(), "expired": token.is_expired()}),
+                &serde_json::json!({"app_id": token.app_id(), "expires_at": crate::time::rfc3339(token.expires_at()), "expired": token.is_expired()}),
             )?;
         }
     }

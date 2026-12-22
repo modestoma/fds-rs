@@ -22,7 +22,7 @@
 
 use std::collections::BTreeMap;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::acl::Owner;
@@ -81,7 +81,7 @@ crate::de::lenient! {
         pub bucket_name: String,
         /// Creation time, decoded from Unix epoch milliseconds; a negative or
         /// unrepresentable timestamp is a protocol violation.
-        pub creation_time: Option<DateTime<Utc>> => "crate::de::opt_millis",
+        pub creation_time: Option<Timestamp> => "crate::de::opt_millis",
         /// Number of objects, as counted by the service (`numObjects`).
         #[serde(rename = "numObjects")]
         pub object_count: u64,

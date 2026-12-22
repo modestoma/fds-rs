@@ -4,9 +4,9 @@ use crate::acl::Owner;
 use crate::client::ClientRequest;
 use crate::constant::DEFAULT_LIST_OBJECTS_MAX_KEYS;
 use crate::{Client, Error, Result};
-use chrono::{DateTime, Utc};
 use futures_util::{stream, Stream, TryStreamExt};
 use http::Method;
+use jiff::Timestamp;
 use serde::Deserialize;
 use std::collections::HashSet;
 use std::num::NonZeroU32;
@@ -25,10 +25,10 @@ crate::de::lenient! {
         /// Size in bytes; a negative value is a protocol violation.
         pub size: u64,
         /// An RFC 3339 `lastModified` string, when the service sends one.
-        pub last_modified: Option<DateTime<Utc>>,
+        pub last_modified: Option<Timestamp>,
         /// Upload time, decoded from Unix epoch milliseconds; a negative or
         /// unrepresentable timestamp is a protocol violation.
-        pub upload_time: Option<DateTime<Utc>> => "crate::de::opt_millis",
+        pub upload_time: Option<Timestamp> => "crate::de::opt_millis",
     }
 }
 

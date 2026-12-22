@@ -15,6 +15,7 @@ use crate::encoding::{go_query_escape, QueryValues};
 use crate::error::{Dispatch, Error, ErrorKind, JsonResponseSource, ResponseDetails, Result};
 use crate::object::UserMetadata;
 use http::Method;
+use jiff::Timestamp;
 use std::{borrow::Cow, fmt, sync::Arc, time::Duration};
 
 /// A validated FDS client. Clones share immutable configuration, the private
@@ -398,9 +399,7 @@ impl Client {
             .unzip();
 
         // (6) Date — GMT; the SAME string is signed and sent.
-        let date = chrono::Utc::now()
-            .format("%a, %d %b %Y %H:%M:%S GMT")
-            .to_string();
+        let date = crate::time::http_date(Timestamp::now());
         headers.insert(
             HeaderName::from_static(HTTP_HEADER_DATE),
             header_value(&date)?,
@@ -850,7 +849,7 @@ mod response_security_tests {
         let exchange = server.mock("GET", "/")
             .match_query(mockito::Matcher::Any)
             .expect(2)
-            .with_body(serde_json::json!({"token":"private-storage-token", "expireTime":(chrono::Utc::now()+chrono::Duration::days(1)).timestamp_millis()}).to_string())
+            .with_body(serde_json::json!({"token":"private-storage-token", "expireTime":(Timestamp::now() + Duration::from_secs(86_400)).as_millisecond()}).to_string())
             .create_async().await;
         let request = crate::oauth::FdsServiceClient::new(server.url())
             .unwrap()

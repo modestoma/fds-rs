@@ -7,8 +7,8 @@ use crate::client::ClientRequest;
 use crate::metadata::{write_metadata_methods, WriteMetadata};
 use crate::{Client, Error, Result};
 use bytes::Bytes;
-use chrono::{DateTime, Utc};
 use http::Method;
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU16;
 use std::time::Duration;
@@ -226,7 +226,7 @@ pub struct CompleteMultipartUpload {
     upload_id: String,
     parts: Vec<UploadPartOutput>,
     metadata: WriteMetadata,
-    expires: Option<DateTime<Utc>>,
+    expires: Option<Timestamp>,
     timeout: Option<Duration>,
 }
 
@@ -242,7 +242,7 @@ impl CompleteMultipartUpload {
     }
 
     /// Response-signature expiration, not object TTL.
-    pub fn expires(mut self, expires: DateTime<Utc>) -> Self {
+    pub fn expires(mut self, expires: Timestamp) -> Self {
         self.expires = Some(expires);
         self
     }
@@ -266,7 +266,7 @@ impl CompleteMultipartUpload {
         cr.query.add("uploadId", &self.upload_id);
         if let Some(expires) = self.expires {
             cr.query
-                .add("expires", expires.timestamp_millis().to_string());
+                .add("expires", crate::time::epoch_millis(expires).to_string());
         }
         self.metadata.insert_system_headers(&mut cr.headers)?;
         cr.user_metadata = Some(&self.metadata.user);
