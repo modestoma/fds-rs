@@ -155,10 +155,13 @@ impl Client {
         if let Auth::Static(credentials) = &auth {
             credentials.validate(&conf)?;
         }
+        let failed = || Error::unexpected("failed to build HTTP client");
+        let tls = crate::tls::client_config().map_err(|error| failed().with_source(error))?;
         // `read_timeout` is deliberately not given to reqwest: its version is
         // a fixed deadline until the response headers, which upload progress
         // does not reset. `send` enforces it as an idle timeout instead.
         let mut builder = reqwest::Client::builder()
+            .tls_backend_preconfigured(tls)
             .connect_timeout(conf.connect_timeout)
             .pool_idle_timeout(conf.pool_idle_timeout)
             .tcp_keepalive(conf.tcp_keepalive)
@@ -179,10 +182,9 @@ impl Client {
         }
         Ok(Self {
             inner: Arc::new(ClientInner {
-                http: builder.build().map_err(|error| {
-                    Error::unexpected("failed to build HTTP client")
-                        .with_source(error.without_url())
-                })?,
+                http: builder
+                    .build()
+                    .map_err(|error| failed().with_source(error.without_url()))?,
                 configuration: conf,
                 auth,
             }),

@@ -704,7 +704,12 @@ mod tests {
             listener.local_addr().unwrap()
         );
         drop(listener);
-        let raw = reqwest::Client::new().get(url).send().await.unwrap_err();
+        // `reqwest::Client::new()` would panic: no crypto provider is installed.
+        let http = reqwest::Client::builder()
+            .tls_backend_preconfigured(crate::tls::client_config().unwrap())
+            .build()
+            .unwrap();
+        let raw = http.get(url).send().await.unwrap_err();
         assert!(raw.url().is_some());
         let error = Error::send_failure(raw);
         assert_eq!(error.kind(), ErrorKind::Transport);

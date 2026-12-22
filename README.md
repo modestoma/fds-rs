@@ -93,6 +93,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 Client 内部共享配置、凭据 provider 和连接池，可廉价 `clone()` 后交给多个异步任务。不要每次请求都重建客户端。配置通过 `client.configuration()` 的同名 getter 读取；修改配置时创建新 Client，旧 clone 保持原配置。需要轮换凭据时使用 `credentials_provider`（见[刷新与轮换凭据](#刷新与轮换凭据)），Client 每次请求尝试前向 provider 取当前凭据，无需重建。
 
+HTTPS 只信任编译进 SDK 的 Mozilla 根证书，不读取系统证书：没装 `ca-certificates` 的环境也能连接，安装在系统里的企业或自签名 CA 不受信任。加密后端默认是 ring；如果应用已用 rustls 的 `CryptoProvider::install_default` 安装了进程级 provider，则使用应用安装的那个。SDK 自己不安装进程级 provider，也不要求应用先安装。
+
 ### 配置选项
 
 | builder 方法 | 默认值 | 作用与限制 |

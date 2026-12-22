@@ -225,6 +225,7 @@ mod error;
 mod idle;
 mod metadata;
 mod retry;
+mod tls;
 mod upload;
 
 pub mod acl;

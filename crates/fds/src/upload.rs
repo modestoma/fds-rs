@@ -183,11 +183,9 @@ mod tests {
         let (http_body, _guard) = body
             .prepare(&mut headers, false, ProgressClock::new())
             .unwrap();
-        let request = reqwest::Client::new()
-            .put("http://localhost/")
-            .body(http_body)
-            .build()
-            .unwrap();
+        let url = "http://localhost/".parse().unwrap();
+        let mut request = reqwest::Request::new(http::Method::PUT, url);
+        *request.body_mut() = Some(http_body);
         assert!(request.try_clone().is_none());
         assert_eq!(headers["content-length"], "1024");
     }

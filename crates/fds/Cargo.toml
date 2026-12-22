@@ -25,7 +25,11 @@ path = "src/lib.rs"
 # rt: spawn_blocking/JoinSet/yield_now; macros: select!; sync: the token
 # refresh single flight; cslb adds net.
 tokio = { version = "1", features = ["rt", "macros", "sync", "fs", "io-util", "time"] }
-reqwest = { version = "0.12.28", default-features = false, features = ["rustls-tls", "stream"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "stream"] }
+# The TLS backend given to reqwest (src/tls.rs): ring and the Mozilla roots.
+# Must stay the rustls version reqwest uses.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 url = "2"
